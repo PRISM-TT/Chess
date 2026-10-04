@@ -1,0 +1,205 @@
+import asyncio
+
+import pytest
+from conftest import competition
+from pydantic import ValidationError
+
+from chess_arena import game
+from chess_arena.inference import Gateway, Request, decode_move
+
+
+def request(record, **overrides):
+    return Request(
+        game_id=record["id"],
+        attempt_id=record["attempt_id"],
+        position_version=record["version"],
+        messages=[{"role": "user", "content": "Select one UCI move"}],
+        **overrides,
+    )
+
+
+async def terminal(gateway, token, request_id):
+    for _ in range(200):
+        trace = gateway.read(token, request_id)
+        if trace["status"] in ("completed", "failed", "cancelled"):
+            return trace
+        await asyncio.sleep(0.005)
+    raise AssertionError("Inference failed to finish")
+
+
+async def test_identity_private_output_and_model_selected_move(arena):
+    _, _, _, claim = competition(arena)
+    record = arena.get_game(claim["game"]["id"])
+    token = claim["credentials"][record["white"]]
+    other = claim["credentials"][record["black"]]
+    gateway = Gateway(arena)
+    await gateway.start()
+    try:
+        request_id = gateway.submit(token, request(record))
+        with pytest.raises(PermissionError, match="private"):
+            gateway.read(other, request_id)
+        trace = await terminal(gateway, token, request_id)
+        assert trace["status"] == "completed" and trace["to_move"]
+        action = {
+            "type": "action",
+            "game_id": record["id"],
+            "attempt_id": record["attempt_id"],
+            "position_version": 0,
+            "action_id": "move",
+            "action": "move",
+            "uci": trace["selected_move"],
+            "evidence": {"request_id": request_id},
+        }
+        assert arena.action(record["id"], record["white"], action)["accepted"]
+        assert arena.get_game(record["id"])["moves"] == [trace["selected_move"]]
+    finally:
+        await gateway.close()
+
+
+async def test_pondering_admission_but_out_of_turn_commit_rejected(arena):
+    _, _, _, claim = competition(arena)
+    record = arena.get_game(claim["game"]["id"])
+    token = claim["credentials"][record["black"]]
+    gateway = Gateway(arena)
+    await gateway.start()
+    try:
+        rid = gateway.submit(token, request(record))
+        trace = await terminal(gateway, token, rid)
+        assert trace["to_move"] is False
+        result = arena.action(
+            record["id"],
+            record["black"],
+            {
+                "game_id": record["id"],
+                "attempt_id": record["attempt_id"],
+                "position_version": 0,
+                "action_id": "wrongturn",
+                "action": "move",
+                "uci": trace["selected_move"],
+                "evidence": {"request_id": rid},
+            },
+        )
+        assert result["reason"] == "not_your_turn"
+    finally:
+        await gateway.close()
+
+
+async def test_outstanding_limit_cancellation_and_suspension_barrier(arena):
+    _, _, _, claim = competition(arena)
+    record = arena.get_game(claim["game"]["id"])
+    token = claim["credentials"][record["white"]]
+    gateway = Gateway(arena)
+    await gateway.start()
+    started = asyncio.Event()
+
+    async def delayed(_):
+        started.set()
+        await asyncio.sleep(60)
+        return "e2e4", {}, "stop"
+
+    gateway.generate = delayed
+    try:
+        rid = gateway.submit(token, request(record))
+        with pytest.raises(ValueError, match="One outstanding"):
+            gateway.submit(token, request(record))
+        await asyncio.wait_for(started.wait(), 1)
+        with arena.store.transaction() as tx:
+            record = tx.get("game", record["id"])
+            game.suspend(record, arena.now(), "test")
+            tx.put("game", record["id"], record)
+        await gateway.cancel_game(record["id"], "organizer_suspension")
+        assert gateway.read(token, rid)["status"] == "cancelled"
+        assert not gateway.outstanding
+        with pytest.raises(ValueError, match="admission closed"):
+            gateway.submit(token, request(record))
+    finally:
+        await gateway.close()
+
+
+async def test_backend_failure_never_falls_back_or_commits_a_move(arena):
+    _, _, _, claim = competition(arena)
+    record = arena.get_game(claim["game"]["id"])
+    token = claim["credentials"][record["white"]]
+    gateway = Gateway(arena)
+    await gateway.start()
+
+    async def failed(_):
+        raise RuntimeError("adapter load failed")
+
+    gateway.generate = failed
+    try:
+        rid = gateway.submit(token, request(record))
+        trace = await terminal(gateway, token, rid)
+        assert trace["status"] == "failed" and "selected_move" not in trace
+        assert not arena.get_game(record["id"])["moves"]
+    finally:
+        await gateway.close()
+
+
+async def test_evidence_cannot_select_another_move(arena):
+    _, _, _, claim = competition(arena)
+    record = arena.get_game(claim["game"]["id"])
+    token = claim["credentials"][record["white"]]
+    gateway = Gateway(arena)
+    await gateway.start()
+    try:
+        rid = gateway.submit(token, request(record))
+        await terminal(gateway, token, rid)
+        result = arena.action(
+            record["id"],
+            record["white"],
+            {
+                "game_id": record["id"],
+                "attempt_id": record["attempt_id"],
+                "position_version": 0,
+                "action_id": "substitute",
+                "action": "move",
+                "uci": "e2e4",
+                "evidence": {"request_id": rid},
+            },
+        )
+        assert result["reason"] == "llm_selection_mismatch" and not result["accepted"]
+    finally:
+        await gateway.close()
+
+
+def test_decoders_and_unknown_controls():
+    assert decode_move("e2e4") == "e2e4"
+    assert decode_move('{"uci":"a7a8q"}') == "a7a8q"
+    assert decode_move("e2e4 or d2d4") is None
+    assert decode_move("1", "candidate_index", ["e2e4", "d2d4"]) == "d2d4"
+    assert decode_move("-1", "candidate_index", ["e2e4"]) is None
+    with pytest.raises(ValidationError):
+        Request(
+            game_id="g",
+            attempt_id="a",
+            position_version=0,
+            messages=[{"role": "user", "content": "x"}],
+            model="other",
+        )
+
+
+async def test_cancelled_queue_node_cannot_release_replacement_request(arena):
+    _, _, _, claim = competition(arena)
+    record = claim["game"]
+    token = claim["credentials"][record["white"]]
+    gateway = Gateway(arena)
+    started = asyncio.Event()
+
+    async def delayed(_):
+        started.set()
+        await asyncio.sleep(60)
+        return "e2e4", {}, "stop"
+
+    gateway.generate = delayed
+    try:
+        old = gateway.submit(token, request(record))
+        await gateway.cancel(old)
+        replacement = gateway.submit(token, request(record))
+        await gateway.start()
+        await asyncio.wait_for(started.wait(), 1)
+        assert gateway.outstanding[(record["id"], record["white"])] == replacement
+        with pytest.raises(ValueError, match="One outstanding"):
+            gateway.submit(token, request(record))
+    finally:
+        await gateway.close()

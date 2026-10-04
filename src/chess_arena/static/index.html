@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Triad Tactics · Chess Arena</title>
+  <link rel="stylesheet" href="/assets/arena.css"><script src="/assets/arena.js" defer></script>
+</head>
+<body>
+  <aside class="rail">
+    <a class="wordmark" href="/" aria-label="Triad Tactics home"><span class="mark">♞</span><span>TRIAD<br>TACTICS</span></a>
+    <p class="rail-label">CHESS EVALUATOR</p>
+    <nav aria-label="Organizer console">
+      <button class="nav active" data-page="arena">Arena <span>↗</span></button>
+      <button class="nav" data-page="entries">Entries <span id="entry-count">0</span></button>
+      <button class="nav" data-page="release">Release checks <span>◎</span></button>
+      <button class="nav" data-page="audit">Audit trail <span>≡</span></button>
+    </nav>
+    <div class="rail-bottom"><span class="status-dot"></span><span id="connection">Connecting</span><small>TECHTATVA 2026 / CHROMA</small></div>
+  </aside>
+  <main>
+    <header><div><span class="eyebrow">ORGANIZER CONTROL ROOM</span><h1>Chess Arena<span class="title-dot">.</span></h1></div><div class="header-actions"><span id="mode" class="badge">Development</span><button id="sign-out" class="quiet hidden">Disconnect</button></div></header>
+    <section id="login" class="login panel"><div><span class="eyebrow">ACCESS THE EVALUATOR</span><h2>Keep every decision on record.</h2><p>Connect with the operator credential to manage frozen entries, follow games and inspect results.</p></div><form id="login-form"><label for="credential">Operator credential</label><input id="credential" type="password" required autocomplete="off" placeholder="Paste your credential"><button class="primary" type="submit">Open control room →</button><p class="hint">Stored in memory for this browser session.</p></form></section>
+    <div id="workspace" class="hidden">
+      <section id="page-arena" class="page">
+        <div class="toolbar"><div><span class="eyebrow">TOURNAMENT</span><select id="tournament-select" aria-label="Select tournament"><option>No tournaments yet</option></select></div><div class="toolbar-actions"><button id="new-tournament">Create tournament</button><button id="run-tournament" class="primary" disabled>Start evaluation →</button></div></div>
+        <div class="arena-layout">
+          <section class="board-panel panel">
+            <div class="panel-heading"><div><span class="eyebrow">AUTHORITATIVE POSITION</span><h2 id="game-heading">Waiting for a game</h2></div><select id="game-select" aria-label="Select game"><option>No games yet</option></select></div>
+            <div class="player black"><div><span class="piece-icon">♚</span><span id="black-name">Black</span></div><span id="black-clock" class="clock">—:—</span></div>
+            <div class="board-wrap"><div id="board" class="board" role="img" aria-label="Chess board, starting position"></div></div>
+            <div class="player white"><div><span class="piece-icon">♔</span><span id="white-name">White</span></div><span id="white-clock" class="clock">—:—</span></div>
+            <div class="game-toolbar"><span id="game-status">Select or create a tournament to begin.</span><div><button id="suspend-game" disabled>Suspend</button><button id="resume-game" class="hidden">Resume</button><button id="download-pgn" disabled>PGN ↓</button></div></div>
+          </section>
+          <aside class="match-panel panel"><div class="panel-heading"><div><span class="eyebrow">MATCH LEDGER</span><h2>Road to the final</h2></div><span id="match-progress" class="utility">0 / 0</span></div><p class="hint ledger-note">Double elimination · one grand final · no reset</p><div id="match-list" class="match-list"><div class="empty"><span>♜</span><h3>A bracket starts with entries.</h3><p>Add at least two validated entries, then create a seeded tournament.</p></div></div></aside>
+        </div>
+        <div class="operations"><section class="panel operations-block"><span class="eyebrow">SHARED INFERENCE</span><div class="queue-stats"><div><b id="queued">0</b><span>queued</span></div><div><b id="running">0</b><span>generating</span></div><div><b id="completed">0</b><span>completed</span></div></div><p id="capacity" class="hint">Capacity loads after connection.</p><button id="change-capacity" class="quiet">Adjust admission limit</button></section><section class="panel operations-block"><span class="eyebrow">ACCEPTED MOVES</span><div id="move-list" class="move-list"><p class="hint">Moves appear after the authoritative controller accepts them.</p></div></section></div>
+      </section>
+      <section id="page-entries" class="page hidden"><div class="section-heading"><div><span class="eyebrow">CAPTURED VERSIONS</span><h2>Entries & teams</h2><p class="hint">Each tournament freezes one validated entry per team.</p></div><button id="new-team" class="primary">Add team</button></div><div id="entries-list"></div><section class="panel submissions"><h3>Submission pipeline</h3><div id="submissions-list"></div></section></section>
+      <section id="page-release" class="page hidden"><div class="section-heading"><div><span class="eyebrow">EVENT READINESS</span><h2 id="release-heading">Development is open.</h2><p>Official evaluation requires the approved parameters and recorded rehearsal evidence.</p></div></div><div id="release-list" class="panel checklist"></div><section class="panel registry"><h3>Model registry</h3><div id="model-list"></div></section></section>
+      <section id="page-audit" class="page hidden"><div class="section-heading"><div><span class="eyebrow">DURABLE HISTORY</span><h2>Audit trail</h2><p class="hint">Operator actions, attempt boundaries and accepted results.</p></div><button id="refresh-audit">Refresh</button></div><div id="audit-list" class="panel"></div></section>
+    </div>
+    <p id="error" class="error hidden" role="alert"></p>
+    <footer>Triad Tactics / Chess <span>Organizer inference & tournament evaluation</span></footer>
+  </main>
+  <dialog id="tournament-dialog"><form id="tournament-form"><span class="eyebrow">REPRODUCIBLE DRAW</span><h2>Create tournament</h2><label for="tournament-kind">Tournament</label><select id="tournament-kind"><option value="final">Final evaluation</option><option value="practice">Hosted practice (one only)</option></select><label for="seed">Published random seed</label><input id="seed" type="number" required><label>Freeze these entries</label><div id="entry-options" class="entry-options"></div><label class="check-label"><input id="official" type="checkbox"> Official event (requires all release checks)</label><div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Create bracket</button></div></form></dialog>
+  <dialog id="team-dialog"><form id="team-form"><span class="eyebrow">ENTRY INTAKE</span><h2>Add team</h2><label for="team-name">Team name</label><input id="team-name" maxlength="100" required><div id="demo-options"><label class="check-label"><input id="demo-entry" type="checkbox" checked> Create an internal rehearsal entry</label><label for="demo-model">Rehearsal model</label><select id="demo-model"></select></div><div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Add team</button></div></form></dialog>
+  <dialog id="token-dialog"><span class="eyebrow">TEAM CREATED</span><h2>Save the team credential</h2><p>It is shown once. Keep it with the team's organizer record.</p><textarea id="team-token" readonly aria-label="New team credential"></textarea><div class="dialog-actions"><button type="button" data-close>Done</button></div></dialog>
+  <dialog id="capacity-dialog"><form id="capacity-form"><h2>Adjust admission limit</h2><p class="hint">Existing games continue. New matches wait when the limit is reached.</p><label for="match-limit">Concurrent matches</label><input id="match-limit" type="number" min="1" step="1" required><label for="capacity-reason">Reason for the audit trail</label><textarea id="capacity-reason" required maxlength="1000"></textarea><div class="dialog-actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Apply limit</button></div></form></dialog>
+  <dialog id="reason-dialog"><form id="reason-form"><h2 id="reason-heading">Suspend game</h2><label for="reason">Reason for the audit trail</label><textarea id="reason" required maxlength="1000"></textarea><div class="dialog-actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary" id="reason-submit">Suspend</button></div></form></dialog>
+</body>
+</html>

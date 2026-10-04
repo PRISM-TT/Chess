@@ -1,0 +1,57 @@
+{
+  "mode": "development",
+  "ruleset": "triad-chess-dev-v1",
+  "database_url": "sqlite:///data/arena.db",
+  "artifact_dir": "data/artifacts",
+  "main_clock": {
+    "white": 180.0,
+    "black": 180.0,
+    "increment": 2.0
+  },
+  "armageddon_clock": {
+    "white": 120.0,
+    "black": 90.0,
+    "increment": 0.0
+  },
+  "invalid_limit": 3,
+  "max_plies": null,
+  "active_matches": 2,
+  "active_sequences": 4,
+  "prompt_tokens": 2048,
+  "output_tokens": 128,
+  "message_bytes": 65536,
+  "startup_seconds": 15.0,
+  "shutdown_seconds": 3.0,
+  "lease_seconds": 30.0,
+  "cpu_limit": 1.0,
+  "memory_mb": 512,
+  "pids_limit": 64,
+  "workspace_mb": 64,
+  "log_bytes": 65536,
+  "adapter_max_bytes": null,
+  "adapter_dtype": null,
+  "models": {
+    "dev-mock": {
+      "checkpoint": "mock",
+      "revision": "mock-v1",
+      "tokenizer_revision": "mock-v1",
+      "served_name": "mock",
+      "backend": "mock",
+      "url": "http://127.0.0.1:11434",
+      "quantization": "development-mock",
+      "weight_bits": 4,
+      "compute_dtype": "unverified",
+      "cache_dtype": "unverified",
+      "context_tokens": 4096,
+      "adapter_shapes": {},
+      "compatibility_verified": false,
+      "resident_verified": false,
+      "gpu_memory_utilization": null,
+      "runtime_version": null
+    }
+  },
+  "release_parameters_approved": false,
+  "rehearsal": {},
+  "recovery_policy": "operator-hold",
+  "cutoff_utc": null
+}
