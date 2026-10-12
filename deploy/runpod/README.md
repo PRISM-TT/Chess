@@ -22,7 +22,7 @@ The supervisor verifies base hashes before launch, starts four loopback-only
 workers on ports 18081–18084 and stops all of its services if one exits. With one
 GPU they share GPU 0; with four GPUs each base has its own GPU. Each worker has
 four generation slots and a 4,096-token per-slot context. Development admission
-is at most three concurrent matches and four total sequences on one GPU or sixteen on four GPUs; these are rehearsal
+is at most two concurrent matches and four total sequences on one GPU or sixteen on four GPUs; these are rehearsal
 settings, not measured event capacity guarantees. `serve.py` without
 `--workers-only` also runs the development operator service on loopback port
 8000. Access it through an SSH tunnel; do not expose model worker ports.
@@ -107,7 +107,7 @@ and datacenter availability must be checked again near the event.
 ## A40 rehearsal and logs
 
 For an A40, build with `CUDA_ARCHITECTURES=86 bash deploy/runpod/setup.sh`.
-The one-GPU configuration admits at most three matches and four generations;
+The one-GPU configuration admits at most two matches and four generations;
 the four-team bracket initially has only two independent matches.
 Workers use loopback ports 18081–18084 to avoid the RunPod template's proxy ports.
 
@@ -148,21 +148,22 @@ failures. Clock losses alone do not fail full-length rehearsals. Add
 `--strict-participant-errors` to fail on all participant diagnostics as well.
 Reports wait for runner cleanup so final harness stderr and exit codes are included.
 
-Exercise the three-match limit with eight entries, which gives four ready
+Verify the operational two-match limit with eight entries, which gives four ready
 opening matches (six entries introduce byes):
 
 ```sh
 /workspace/chess/venv/bin/python deploy/runpod/rehearse.py \
   --harness /workspace/chessEngine --teams 8 --seconds 30 --max-plies 6 \
-  --candidate-index-only --require-concurrent-matches 3 \
+  --candidate-index-only --require-concurrent-matches 2 \
   --report /workspace/chess/reports/capacity.json
 ```
 
 This is a short capacity fixture, not a full-length chess comparison. Run
 `telemetry.py` against `capacity.db` at one-second intervals to retain GPU,
 Pod memory, per-process RSS/CPU, cgroup throttling counters and memory-limit
-failures. The concurrency requirement fails if three running matches were
-never observed. Preserve RAM headroom; measurements apply to this Pod,
+failures. The concurrency requirement fails if two running matches were
+never observed. Admission caps the single-GPU deployment at two matches; all
+four models remain loaded with four total generation slots. Preserve RAM headroom; measurements apply to this Pod,
 these context/sequence limits and this harness only.
 
 A reviewed registry can now be supplied without discarding registered adapters:
@@ -177,10 +178,18 @@ A reviewed registry can now be supplied without discarding registered adapters:
 ```
 
 Preflight verifies base/converted-adapter hashes and caps, checks running worker
-identity, tests each registered adapter concurrently with an explicit base-only
+identity and pinned runtime build, tests each registered adapter concurrently with an explicit base-only
 request, and tests base-only serving again afterward. It reports adapter readiness
 false and exits nonzero when adapters are absent or mismatched. `--base-only`
 checks the four bases without claiming adapter readiness. These serving probes
 cannot certify original PEFT conversion, trained adapter compatibility or
 participant isolation. Actual participant adapter validation is deferred until
 organizers supply those files; official release gates stay in place.
+
+Worker prompt snapshots are disabled with `--cache-ram 0` and
+`--no-cache-idle-slots`. Upstream otherwise defaults to an 8 GiB RAM cache
+per worker, which can accumulate across four bases and exhaust this Pod's RAM.
+GGUF generation and warm-up requests also send `cache_prompt: false` so
+prefix reuse cannot give another match a cache-dependent timing advantage.
+The fixed per-slot GPU KV contexts remain allocated; these flags disable
+saved prompt reuse rather than reducing the published context/token limits.

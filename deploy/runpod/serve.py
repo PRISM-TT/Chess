@@ -37,7 +37,7 @@ def config(root, manifest, gpu_count=1):
         database_url=f"sqlite:///{root / 'data/arena.db'}",
         artifact_dir=str(root / "data/artifacts"),
         max_plies=None,
-        active_matches=3 if gpu_count == 1 else 8,
+        active_matches=2 if gpu_count == 1 else 8,
         active_sequences=4 if gpu_count == 1 else 16,
         prompt_tokens=2048,
         output_tokens=512,
@@ -90,7 +90,7 @@ def main():
     if set(value["models"]) != set(MODELS):
         raise ValueError("The worker registry must contain exactly the four approved model IDs")
     if len(devices) == 1:
-        value["active_matches"] = min(value["active_matches"], 3)
+        value["active_matches"] = min(value["active_matches"], 2)
         value["active_sequences"] = min(value["active_sequences"], 4)
     session = f"rehearsal-{time.time_ns()}" if args.rehearsal else "arena"
     data = root / "data" / session

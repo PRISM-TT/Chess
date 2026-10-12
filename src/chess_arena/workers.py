@@ -50,6 +50,9 @@ def llama_worker_command(settings, model_id, binary):
         "--temp",
         "0.2",
         "--no-webui",
+        "--cache-ram",
+        "0",
+        "--no-cache-idle-slots",
         "--lora-init-without-apply",
     ]
     artifact_root = Path(settings.artifact_dir).resolve()

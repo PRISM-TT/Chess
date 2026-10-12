@@ -187,7 +187,7 @@ class Gateway:
                 "max_tokens": 1,
                 "temperature": 0,
                 "stream": False,
-                **(llama_reasoning_controls() if model.backend == "llamacpp" else {}),
+                **({"cache_prompt": False, **llama_reasoning_controls()} if model.backend == "llamacpp" else {}),
             },
         )
         response.raise_for_status()
@@ -473,6 +473,7 @@ class Gateway:
             "temperature": request["temperature"],
             "top_p": request["top_p"],
             "stream": False,
+            **({"cache_prompt": False} if model.backend == "llamacpp" else {}),
             **reasoning,
         }
         if request["stop"]:

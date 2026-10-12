@@ -199,6 +199,7 @@ async def test_horizon_reasoning_controls_tokenization_and_move_evidence(
         await gateway.warm(entry)
         warm_body = calls[-1][1]
         assert warm_body["lora"] == []
+        assert warm_body["cache_prompt"] is False
         assert warm_body["reasoning_effort"] == "none"
         assert warm_body["chat_template_kwargs"] == {"enable_thinking": False}
         calls.clear()
@@ -226,6 +227,7 @@ async def test_horizon_reasoning_controls_tokenization_and_move_evidence(
         template = next(body for path, body in calls if path == "/apply-template")
         completion = next(body for path, body in calls if path == "/v1/chat/completions")
         assert completion["lora"] == []
+        assert completion["cache_prompt"] is False
         expected_effort = effort or "none"
         for body in (template, completion):
             assert body["reasoning_effort"] == expected_effort

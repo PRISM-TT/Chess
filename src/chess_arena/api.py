@@ -11,6 +11,8 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header
 from fastapi import Request as HTTPRequest
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
@@ -99,6 +101,13 @@ class BodyLimit:
 
 
 def install_errors(app):
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, exc):
+        # Retain rejection reasons without logging tokens or participant input values.
+        reasons = [{"location": str(error["loc"])[:256], "type": error["type"], "message": error["msg"][:256]} for error in exc.errors()[:32]]
+        logging.getLogger(__name__).error("API rejected %s %s status=422 reasons=%s", request.method, request.url.path, reasons)
+        return await request_validation_exception_handler(request, exc)
+
     @app.exception_handler(ValueError)
     async def value_error(request, exc):
         logging.getLogger(__name__).error("API rejected %s %s status=409 reason=%s", request.method, request.url.path, str(exc))

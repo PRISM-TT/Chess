@@ -50,6 +50,8 @@ def test_llama_worker_verifies_artifacts_and_initializes_adapters_disabled(tmp_p
     assert command[command.index("-c") + 1] == "16384"
     assert command[command.index("-np") + 1] == "4"
     assert "--lora-init-without-apply" in command
+    assert command[command.index("--cache-ram") + 1] == "0"
+    assert "--no-cache-idle-slots" in command
     assert command[-2:] == ["--lora", str(adapter)]
     adapter.write_bytes(b"GGUFchanged")
     with pytest.raises(ValueError, match="differs from frozen"):
