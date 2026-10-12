@@ -8,6 +8,7 @@ practice endpoint or another entry's directory is mounted.
 import asyncio
 import contextlib
 import json
+import logging
 import math
 import os
 import signal
@@ -116,6 +117,7 @@ class Session:
                 await self.kill()
                 return
             self.logs.extend(data)
+            logging.getLogger(__name__).error("Harness stderr entry=%s process=%s: %s", self.entry["id"], self.name, data.decode("utf-8", errors="replace"))
 
     async def send(self, payload):
         data = json.dumps(payload, separators=(",", ":")).encode() + b"\n"
@@ -254,6 +256,7 @@ class ActiveGame:
                     )
                 )
         except Exception as exc:
+            logging.getLogger(__name__).exception("Harness/runner failure game=%s", self.game_id)
             await self.inbox.put(
                 (
                     None,
@@ -431,6 +434,7 @@ class ActiveGame:
                 self.arena.invalidate(self.game_id, "runner_shutdown")
             raise
         except Exception as exc:
+            logging.getLogger(__name__).exception("Harness/runner failure game=%s", self.game_id)
             with contextlib.suppress(ValueError):
                 self.arena.invalidate(self.game_id, "runner_infrastructure:" + type(exc).__name__)
         finally:

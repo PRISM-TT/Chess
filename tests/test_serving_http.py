@@ -185,7 +185,7 @@ async def test_horizon_reasoning_controls_tokenization_and_move_evidence(
         return httpx.Response(
             200,
             json={
-                "choices": [{"message": {"content": output}, "finish_reason": finish_reason}],
+                "choices": [{"message": {"content": output, "reasoning_content": "Private model reasoning"}, "finish_reason": finish_reason}],
                 "usage": {"prompt_tokens": 12, "completion_tokens": 4},
             },
         )
@@ -219,6 +219,8 @@ async def test_horizon_reasoning_controls_tokenization_and_move_evidence(
         trace = await terminal(gateway, token, rid)
         assert trace["status"] == "completed" and trace["selected_move"] == selected_move
         assert trace["output"] == output
+        assert trace["reasoning_content"] == "Private model reasoning"
+        assert trace["selection_status"] == ("valid" if selected_move else "invalid")
         assert trace["finish_reason"] == finish_reason
         assert trace["usage"] == {"prompt_tokens": 12, "completion_tokens": 4}
         template = next(body for path, body in calls if path == "/apply-template")

@@ -37,7 +37,7 @@ def config(root, manifest, gpu_count=1):
         database_url=f"sqlite:///{root / 'data/arena.db'}",
         artifact_dir=str(root / "data/artifacts"),
         max_plies=None,
-        active_matches=2 if gpu_count == 1 else 8,
+        active_matches=3 if gpu_count == 1 else 8,
         active_sequences=4 if gpu_count == 1 else 16,
         prompt_tokens=2048,
         output_tokens=512,
@@ -58,7 +58,7 @@ def config(root, manifest, gpu_count=1):
             "tokenizer_revision": record["sha256"],
             "served_name": name,
             "backend": "llamacpp",
-            "url": f"http://127.0.0.1:{8081 + index}",
+            "url": f"http://127.0.0.1:{18081 + index}",
             "quantization": "Q4_K_M",
             "weight_bits": 4,
             "context_tokens": 4096,
@@ -71,6 +71,7 @@ def config(root, manifest, gpu_count=1):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--write-config", action="store_true")
+    parser.add_argument("--config", type=Path, help="Reviewed registry containing converted participant adapters")
     parser.add_argument(
         "--workers-only",
         action="store_true",
@@ -85,7 +86,12 @@ def main():
     root = Path(os.environ.get("CHESS_ROOT", "/workspace/chess")).resolve()
     manifest = json.loads((root / "models/manifest.json").read_text())
     devices = gpu_devices()
-    value = config(root, manifest, len(devices))
+    value = Settings.load(str(args.config)).model_dump() if args.config else config(root, manifest, len(devices))
+    if set(value["models"]) != set(MODELS):
+        raise ValueError("The worker registry must contain exactly the four approved model IDs")
+    if len(devices) == 1:
+        value["active_matches"] = min(value["active_matches"], 3)
+        value["active_sequences"] = min(value["active_sequences"], 4)
     session = f"rehearsal-{time.time_ns()}" if args.rehearsal else "arena"
     data = root / "data" / session
     data.mkdir(parents=True, exist_ok=True)
@@ -109,9 +115,9 @@ def main():
     signal.signal(signal.SIGINT, stop)
     try:
         for index, name in enumerate(MODELS):
-            port = 8081 + index
-            if health(f"http://127.0.0.1:{port}/health"):
-                raise RuntimeError(f"Port {port} is already occupied; stop the existing deployment")
+            url = settings.models[name].url.rstrip("/")
+            if health(url + "/health"):
+                raise RuntimeError(f"Worker endpoint {url} is already occupied; stop the existing deployment")
             binary = root / "runtime/upstream/build/bin/llama-server"
             command = llama_worker_command(settings, name, binary)
             log = (report_dir / f"{name}.log").open("w")
@@ -121,7 +127,7 @@ def main():
             }
             workers.append(subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT))
         deadline = time.monotonic() + 600
-        while not all(health(f"http://127.0.0.1:{8081 + i}/health") for i in range(4)):
+        while not all(health(settings.models[name].url.rstrip("/") + "/health") for name in MODELS):
             if any(worker.poll() is not None for worker in workers):
                 raise RuntimeError(f"A model worker exited; inspect {report_dir}")
             if time.monotonic() > deadline:

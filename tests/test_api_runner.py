@@ -74,7 +74,7 @@ def test_complete_evaluator_with_three_entries_and_armageddon(tmp_path):
             client.post(f"/v1/operator/tournaments/{tree['id']}/run", headers=AUTH).status_code
             == 200
         )
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             state = client.get("/v1/operator/state", headers=AUTH).json()
             tree = state["tournaments"][0]

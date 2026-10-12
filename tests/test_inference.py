@@ -5,7 +5,7 @@ from conftest import competition
 from pydantic import ValidationError
 
 from chess_arena import game
-from chess_arena.inference import Gateway, Request, decode_move
+from chess_arena.inference import Gateway, Request, decode_move, selection_diagnostics
 
 
 def request(record, **overrides):
@@ -266,3 +266,53 @@ async def test_cancelled_queue_node_cannot_release_replacement_request(arena):
             gateway.submit(token, request(record))
     finally:
         await gateway.close()
+
+
+@pytest.mark.parametrize("operation", ["cancel", "close"])
+async def test_cancel_before_execution_starts_releases_all_capacity(arena, operation):
+    _, _, _, claim = competition(arena)
+    record = claim["game"]
+    token = claim["credentials"][record["white"]]
+    arena.settings.active_sequences = 1
+    gateway = Gateway(arena)
+    rid = gateway.submit(token, request(record))
+    gateway.active_models[rid] = "dev-mock"
+    gateway.active[rid] = asyncio.create_task(gateway.execute(rid))
+    # No yield: cancellation lands before execute's try/finally can run.
+    try:
+        if operation == "close":
+            await gateway.close()
+        else:
+            await gateway.cancel(rid)
+        assert gateway.read(token, rid)["status"] == "cancelled"
+        assert not gateway.active and not gateway.active_models and not gateway.outstanding
+        if operation == "cancel":
+            replacement = gateway.submit(token, request(record))
+            await gateway.start()
+            assert (await terminal(gateway, token, replacement))["status"] == "completed"
+        else:
+            with pytest.raises(ValueError, match="closed"):
+                gateway.submit(token, request(record))
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.parametrize(
+    "output,mode,candidates,finish,reason",
+    [
+        ("", "uci", [], "stop", "empty_output"),
+        ("", "uci", [], "length", "token_limit_without_selection"),
+        ("<think>unfinished", "uci", [], "stop", "missing_final_answer"),
+        ("1", "candidate_index", ["e2e4"], "stop", "candidate_index_out_of_range"),
+        ("0 or 1", "candidate_index", ["e2e4"], "stop", "malformed_candidate_index"),
+        ("d4", "uci", [], "stop", "malformed_uci"),
+        ("e2e4 d2d4", "uci", [], "stop", "ambiguous_uci"),
+        ("e2e5", "uci", [], "stop", "illegal_selection"),
+        ("0", "candidate_index", ["e2e4"], "length", "valid_selection"),
+    ],
+)
+def test_selection_diagnostics_do_not_change_or_invent_moves(output, mode, candidates, finish, reason):
+    diagnostic = selection_diagnostics(output, {"decoding": mode, "candidates": candidates}, finish, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+    assert diagnostic["selection_reason"] == reason
+    assert diagnostic["selected_move"] == decode_move(output, mode, candidates)
+    assert diagnostic["output_truncated"] == (finish == "length")

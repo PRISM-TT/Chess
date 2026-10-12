@@ -7,9 +7,11 @@ the backend. Mock, Ollama and llama.cpp are development backends only.
 
 import asyncio
 import json
+import logging
 import re
 import time
 from collections import OrderedDict, deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -92,6 +94,54 @@ def decode_move(content, mode="uci", candidates=None):
     return tokens[0] if len(tokens) == 1 else None
 
 
+@dataclass
+class GenerationResult:
+    output: str
+    usage: dict
+    finish_reason: str
+    reasoning_content: str | None = None
+
+    def __iter__(self):
+        # Preserve the three-value interface used by development backends.
+        return iter((self.output, self.usage, self.finish_reason))
+
+
+def selection_diagnostics(output, request, finish_reason, target_fen):
+    selected = decode_move(output, request["decoding"], request["candidates"])
+    text = final_answer(output)
+    reason = "valid_selection"
+    if selected is None:
+        if finish_reason == "length":
+            reason = "token_limit_without_selection"
+        elif not output.strip():
+            reason = "empty_output"
+        elif not text:
+            reason = "missing_final_answer"
+        elif request["decoding"] == "candidate_index":
+            try:
+                index = int(text)
+            except ValueError:
+                reason = "malformed_candidate_index"
+            else:
+                reason = "candidate_index_out_of_range" if not 0 <= index < len(request["candidates"]) else "malformed_candidate_index"
+        else:
+            tokens = re.findall(r"(?<![a-z0-9])([a-h][1-8][a-h][1-8][qrbn]?)(?![a-z0-9])", text)
+            reason = "ambiguous_uci" if len(tokens) > 1 else "malformed_uci"
+    else:
+        try:
+            legal = chess.Move.from_uci(selected) in chess.Board(target_fen).legal_moves
+        except ValueError:
+            legal = False
+        if not legal:
+            reason = "illegal_selection"
+    return {
+        "selected_move": selected,
+        "selection_status": "valid" if reason == "valid_selection" else "invalid",
+        "selection_reason": reason,
+        "output_truncated": finish_reason == "length",
+    }
+
+
 class Gateway:
     def __init__(self, arena):
         self.arena = arena
@@ -103,7 +153,11 @@ class Gateway:
         self.dispatcher = None
         self.closed = False
         self.on_service_failure = None
-        self.client = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5), trust_env=False)
+        self.client = httpx.AsyncClient(
+            timeout=httpx.Timeout(120, connect=5),
+            trust_env=False,
+            limits=httpx.Limits(max_keepalive_connections=0),
+        )
 
     async def start(self):
         self.dispatcher = asyncio.create_task(self.dispatch())
@@ -111,9 +165,9 @@ class Gateway:
     async def close(self):
         self.closed = True
         self.wake.set()
-        for task in list(self.active.values()):
-            task.cancel()
-        await asyncio.gather(*list(self.active.values()), return_exceptions=True)
+        for request_id in list(self.outstanding.values()):
+            await self.cancel(request_id, "gateway_shutdown")
+        self.queues.clear()
         if self.dispatcher:
             await self.dispatcher
         await self.client.aclose()
@@ -168,6 +222,8 @@ class Gateway:
         return routing
 
     def submit(self, token, request: Request):
+        if self.closed:
+            raise ValueError("Inference gateway is closed")
         settings = self.arena.settings
         if len(request.model_dump_json().encode()) > settings.message_bytes:
             raise ValueError("Inference request exceeds message size")
@@ -280,7 +336,8 @@ class Gateway:
         try:
             if trace["status"] == "cancelled":
                 return
-            output, usage, reason = await self.generate(trace)
+            result = await self.generate(trace)
+            output, usage, reason = result
             with self.arena.store.transaction() as tx:
                 current = tx.get("inference", request_id)
                 record = tx.get("game", trace["game"])
@@ -296,10 +353,14 @@ class Gateway:
                         output=output,
                         usage=usage,
                         finish_reason=reason,
-                        selected_move=decode_move(
-                            output, trace["request"]["decoding"], trace["request"]["candidates"]
-                        ),
+                        reasoning_content=result.reasoning_content if isinstance(result, GenerationResult) else None,
+                        **selection_diagnostics(output, trace["request"], reason, trace["target_fen"]),
                     )
+                    if current["selection_status"] == "invalid":
+                        logging.getLogger(__name__).error(
+                            "Invalid model selection request=%s game=%s model=%s reason=%s",
+                            request_id, trace["game"], trace["model_id"], current["selection_reason"],
+                        )
                 current.update(
                     completed_at=time.time(), execution_seconds=max(0, self.arena.now() - started)
                 )
@@ -314,6 +375,7 @@ class Gateway:
                 )
                 tx.put("inference", request_id, current)
         except Exception as exc:
+            logging.getLogger(__name__).exception("Inference failure request=%s game=%s model=%s", request_id, trace["game"], trace["model_id"])
             # No base-model fallback on adapter/backend failure. No upstream error body is leaked.
             with self.arena.store.transaction() as tx:
                 current = tx.get("inference", request_id)
@@ -321,6 +383,7 @@ class Gateway:
                     current.update(
                         status="failed",
                         reason=type(exc).__name__,
+                        error_detail=str(exc) if isinstance(exc, httpx.TransportError) else None,
                         failure_kind="invalid_input"
                         if isinstance(exc, PromptLimitError)
                         else "organizer_service",
@@ -426,7 +489,11 @@ class Gateway:
         usage = data["usage"]
         if not all(k in usage for k in ("prompt_tokens", "completion_tokens")):
             raise ValueError("Backend did not report authoritative usage")
-        return choice["message"]["content"] or "", usage, choice["finish_reason"]
+        message = choice["message"]
+        reasoning_content = message.get("reasoning_content", message.get("reasoning"))
+        if reasoning_content is not None and not isinstance(reasoning_content, str):
+            raise ValueError("Backend reasoning content must be text")
+        return GenerationResult(message["content"] or "", usage, choice["finish_reason"], reasoning_content)
 
     async def cancel(self, request_id, reason="participant_cancelled"):
         with self.arena.store.transaction() as tx:
@@ -438,7 +505,16 @@ class Gateway:
         task = self.active.get(request_id)
         if task:
             task.cancel()
-            await task
+            try:
+                # A task cancelled before its first instruction never enters execute's
+                # try/finally. Gather consumes the child cancellation, not our caller's.
+                await asyncio.gather(task, return_exceptions=True)
+            finally:
+                if task.done():
+                    self.release_outstanding(trace)
+                    self.active.pop(request_id, None)
+                    self.active_models.pop(request_id, None)
+                    self.wake.set()
         else:
             self.release_outstanding(trace)
         self.wake.set()

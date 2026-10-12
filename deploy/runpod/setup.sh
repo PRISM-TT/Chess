@@ -33,7 +33,7 @@ build_runtime() {
     git -C "$runtime_path" fetch --depth 1 origin "$runtime_revision"
     git -C "$runtime_path" checkout --detach "$runtime_revision"
     cmake -S "$runtime_path" -B "$runtime_path/build" -G Ninja \
-        -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80 -DLLAMA_OPENSSL=ON \
+        -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES:-80}" -DLLAMA_OPENSSL=ON \
         -DCMAKE_BUILD_TYPE=Release
     cmake --build "$runtime_path/build" --parallel "${BUILD_JOBS:-8}" \
         --target llama-server

@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -99,11 +100,13 @@ class BodyLimit:
 
 def install_errors(app):
     @app.exception_handler(ValueError)
-    async def value_error(_, exc):
+    async def value_error(request, exc):
+        logging.getLogger(__name__).error("API rejected %s %s status=409 reason=%s", request.method, request.url.path, str(exc))
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(PermissionError)
-    async def permission_error(_, exc):
+    async def permission_error(request, exc):
+        logging.getLogger(__name__).error("API rejected %s %s status=403 reason=%s", request.method, request.url.path, str(exc))
         return JSONResponse({"detail": str(exc)}, status_code=403)
 
 
