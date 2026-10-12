@@ -21,7 +21,7 @@ No implementation code was copied from `llm_chess` or UNO. The spec's old docume
 | Setting | Default |
 | --- | --- |
 | Main clocks | 600 seconds each, no increment (10+0) |
-| Armageddon | 600 seconds each, no increment (10+0) |
+| Armageddon | White 300 seconds, Black 180 seconds, no increment (5+3) |
 | Invalid attempts | 3 cumulative faults per player per game |
 | Match admission / model sequences | 2 concurrent matches / 4 active requests |
 | Per-agent inference | One outstanding request, moving or pondering |
@@ -46,7 +46,7 @@ Both harnesses receive every accepted position and full history. Off-turn infere
 
 An inference worker outage suspends the pair instead of declaring a participant loss. A lost harness, failed execution barrier or expired worker lease invalidates the infrastructure attempt and holds the match. Restart cannot reconstruct private harness memory and never silently resumes it. Already accepted games, including a main draw, remain accepted; replaying a failed Armageddon preserves its phase and swapped colours.
 
-Each bracket match has one advancing winner. A main draw starts Armageddon; a drawn Armageddon advances Black while retaining the chess draw. Only accepted main games count toward colour balance. Byes do not create a game or loss. New tournaments require two losses for elimination: if the undefeated finalist loses the first grand final, a replay final is created using the deciding game's type and time control, with its colors swapped. For N entrants the completed bracket has 2N−2 decisive matches without a reset, or 2N−1 with a reset. Teams eliminated in the same losers-bracket round share a competition rank; an eight-entry bracket ranks 1, 2, 3, 4, 5, 5, 7, 7. Existing v1 tournament snapshots retain their original no-reset policy. Exactly one hosted PvP practice tournament is allowed; final seeding depends on its published random seed, independently of practice performance.
+Each bracket match has one advancing winner. A main draw starts Armageddon; a drawn Armageddon advances Black while retaining the chess draw. Only accepted main games count toward colour balance. Byes do not create a game or loss. New tournaments require two losses for elimination: if the undefeated finalist loses the first grand final, a reset final is created using the deciding game's type and time control, with its colors swapped. For N entrants the completed bracket has 2N−2 decisive matches without a reset, or 2N−1 with a reset. Teams eliminated in the same losers-bracket round share a competition rank; an eight-entry bracket ranks 1, 2, 3, 4, 5, 5, 7, 7. Existing v1 tournament snapshots retain their original no-reset policy. Exactly one hosted PvP practice tournament is allowed; final seeding depends on its published random seed, independently of practice performance.
 
 ## Isolation, persistence and limits
 

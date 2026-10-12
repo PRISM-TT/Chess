@@ -9,8 +9,8 @@
     "increment": 0.0
   },
   "armageddon_clock": {
-    "white": 600.0,
-    "black": 600.0,
+    "white": 300.0,
+    "black": 180.0,
     "increment": 0.0
   },
   "invalid_limit": 3,

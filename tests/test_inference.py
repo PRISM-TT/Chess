@@ -166,6 +166,9 @@ async def test_evidence_cannot_select_another_move(arena):
 def test_decoders_and_unknown_controls():
     assert decode_move("e2e4") == "e2e4"
     assert decode_move('{"uci":"a7a8q"}') == "a7a8q"
+    start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    assert decode_move("e4", target_fen=start) == "e2e4"
+    assert decode_move("Nf3", target_fen=start) == "g1f3"
     assert decode_move("e2e4 or d2d4") is None
     assert decode_move("1", "candidate_index", ["e2e4", "d2d4"]) == "d2d4"
     assert decode_move("-1", "candidate_index", ["e2e4"]) is None
@@ -305,7 +308,8 @@ async def test_cancel_before_execution_starts_releases_all_capacity(arena, opera
         ("<think>unfinished", "uci", [], "stop", "missing_final_answer"),
         ("1", "candidate_index", ["e2e4"], "stop", "candidate_index_out_of_range"),
         ("0 or 1", "candidate_index", ["e2e4"], "stop", "malformed_candidate_index"),
-        ("d4", "uci", [], "stop", "malformed_uci"),
+        ("d4", "uci", [], "stop", "valid_san_selection"),
+        ("not a move", "uci", [], "stop", "malformed_uci"),
         ("e2e4 d2d4", "uci", [], "stop", "ambiguous_uci"),
         ("e2e5", "uci", [], "stop", "illegal_selection"),
         ("0", "candidate_index", ["e2e4"], "length", "valid_selection"),
@@ -314,5 +318,6 @@ async def test_cancel_before_execution_starts_releases_all_capacity(arena, opera
 def test_selection_diagnostics_do_not_change_or_invent_moves(output, mode, candidates, finish, reason):
     diagnostic = selection_diagnostics(output, {"decoding": mode, "candidates": candidates}, finish, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
     assert diagnostic["selection_reason"] == reason
-    assert diagnostic["selected_move"] == decode_move(output, mode, candidates)
+    assert diagnostic["selected_move"] == decode_move(output, mode, candidates, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+    assert diagnostic["selection_status"] == ("valid" if reason in ("valid_selection", "valid_san_selection") else "invalid")
     assert diagnostic["output_truncated"] == (finish == "length")

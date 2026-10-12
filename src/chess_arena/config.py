@@ -67,7 +67,7 @@ class Settings(Strict):
     artifact_dir: str = "data/artifacts"
     main_clock: Clock = Field(default_factory=lambda: Clock(white=600, black=600, increment=0))
     armageddon_clock: Clock = Field(
-        default_factory=lambda: Clock(white=600, black=600, increment=0)
+        default_factory=lambda: Clock(white=300, black=180, increment=0)
     )
     invalid_limit: int = Field(default=3, ge=1)
     max_plies: int | None = Field(default=None, ge=1)

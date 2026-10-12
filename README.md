@@ -43,7 +43,7 @@ Four slots share the total context allocation, so this development registry sets
 
 The gateway disables thinking by default for llama.cpp, including warm-up. Participants can set `reasoning_effort` to `none`, `low`, `medium`, or `high` on an inference request to adjust thinking per turn; omission or `null` selects `none`. Start the worker with `--reasoning auto` so requests can enable thinking. The gateway applies the same thinking settings to prompt token accounting and generation. This control is supported only by the llama.cpp development backend; other backends reject explicit effort values at admission. Thinking consumes the request's existing output-token allowance and the player's clock, so a small budget can expire before a final answer appears.
 
-Move decoding excludes complete `<ifm|think>`, `<ifm|think_fast>`, `<ifm|think_faster>` and `<think>` blocks. It also handles a closing reasoning tag left in the content by the fork, such as `</ifm|think_faster>0`, without treating reasoning text as the final move. Incomplete reasoning, ambiguous answers and invalid indices still produce no selection. Private traces retain the original content and token usage.
+Move decoding excludes complete `<ifm|think>`, `<ifm|think_fast>`, `<ifm|think_faster>` and `<think>` blocks. It also handles a closing reasoning tag left in the content by the fork, such as `</ifm|think_faster>0`, without treating reasoning text as the final move. In UCI mode, a single legal SAN token such as `e4` is also parsed against the exact target position and normalized to UCI; prose, ambiguous answers, illegal SAN and invalid indices still produce no selection. Private traces retain the original content and token usage plus the decoded format.
 
 In another terminal:
 

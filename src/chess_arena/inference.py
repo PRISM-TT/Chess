@@ -75,8 +75,8 @@ def llama_reasoning_controls(effort=None):
     }
 
 
-def decode_move(content, mode="uci", candidates=None):
-    """One unambiguous UCI token, JSON uci field, or an explicitly recorded index."""
+def decode_move(content, mode="uci", candidates=None, target_fen=None):
+    """Decode one UCI/SAN move, JSON UCI field, or recorded candidate index."""
     text = final_answer(content)
     if mode == "candidate_index":
         try:
@@ -91,7 +91,17 @@ def decode_move(content, mode="uci", candidates=None):
     except ValueError:
         pass
     tokens = re.findall(r"(?<![a-z0-9])([a-h][1-8][a-h][1-8][qrbn]?)(?![a-z0-9])", text)
-    return tokens[0] if len(tokens) == 1 else None
+    if len(tokens) == 1:
+        return tokens[0]
+    if tokens or target_fen is None:
+        return None
+    # Some instruction-tuned models return standard algebraic notation (e.g.
+    # "e4") despite a UCI request. Accept only a complete SAN token that the
+    # current board can parse; never guess from prose or substitute a move.
+    try:
+        return chess.Board(target_fen).parse_san(text).uci()
+    except (ValueError, chess.InvalidMoveError, chess.IllegalMoveError, chess.AmbiguousMoveError):
+        return None
 
 
 @dataclass
@@ -107,9 +117,15 @@ class GenerationResult:
 
 
 def selection_diagnostics(output, request, finish_reason, target_fen):
-    selected = decode_move(output, request["decoding"], request["candidates"])
+    selected = decode_move(output, request["decoding"], request["candidates"], target_fen)
     text = final_answer(output)
     reason = "valid_selection"
+    selection_format = "candidate_index" if request["decoding"] == "candidate_index" else "uci"
+    if selected is not None and request["decoding"] == "uci":
+        tokens = re.findall(r"(?<![a-z0-9])([a-h][1-8][a-h][1-8][qrbn]?)(?![a-z0-9])", text)
+        if not tokens:
+            selection_format = "san"
+            reason = "valid_san_selection"
     if selected is None:
         if finish_reason == "length":
             reason = "token_limit_without_selection"
@@ -136,7 +152,8 @@ def selection_diagnostics(output, request, finish_reason, target_fen):
             reason = "illegal_selection"
     return {
         "selected_move": selected,
-        "selection_status": "valid" if reason == "valid_selection" else "invalid",
+        "selection_format": selection_format,
+        "selection_status": "valid" if reason in ("valid_selection", "valid_san_selection") else "invalid",
         "selection_reason": reason,
         "output_truncated": finish_reason == "length",
     }
