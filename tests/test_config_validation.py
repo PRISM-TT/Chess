@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from chess_arena.config import Clock, Settings
+from chess_arena.config import Clock, Model, Settings
 from chess_arena.inference import Request
 
 
@@ -38,3 +38,15 @@ def test_release_revision_pins_are_hex_commits():
 def test_adapter_release_parameters_reject_invalid_values(values):
     with pytest.raises(ValidationError):
         Settings(**values)
+
+
+def test_llama_adapter_registry_rejects_duplicate_or_missing_slots():
+    adapter = {
+        "slot": 0,
+        "source_digest": "a" * 64,
+        "path": "/artifact/adapter.gguf",
+        "sha256": "b" * 64,
+    }
+    for registry in ({"a": adapter, "b": adapter}, {"a": adapter | {"slot": 2}}):
+        with pytest.raises(ValidationError, match="contiguous"):
+            Model(checkpoint="base", revision="r", tokenizer_revision="r", llama_adapters=registry)

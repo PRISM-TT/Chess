@@ -76,6 +76,7 @@ class Session:
     async def start(self):
         settings = self.arena.settings
         docker = self.entry["harness"] == "docker"
+        cwd = None
         if settings.mode == "official" and not docker:
             raise ValueError("Official execution requires Docker isolation")
         if docker:
@@ -90,12 +91,17 @@ class Session:
                 "CHESS_INFERENCE_TOKEN": self.token,
                 "PYTHONUNBUFFERED": "1",
             }
+            if self.entry["harness"] == "local":
+                cwd = Path(self.entry["local_path"]).resolve()
+                command = [sys.executable, "-m", "chess_sdk", "run"]
+                env["PYTHONPATH"] = str(cwd / "src")
         self.process = await asyncio.create_subprocess_exec(
             *command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
+            cwd=cwd,
             start_new_session=True,
             limit=settings.message_bytes + 1,
         )

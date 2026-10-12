@@ -36,9 +36,9 @@ function renderGame() {
   const g = currentGame(); board(g?.fen); clocks();
   $("white-name").textContent = g ? teamName(g.white) : "White";
   $("black-name").textContent = g ? teamName(g.black) : "Black";
-  $("game-heading").textContent = g ? `${g.phase==="armageddon" ? "Armageddon" : "Main game"} · ${short(g.id)}` : "Waiting for a game";
+  $("game-heading").textContent = g ? `${g.source==="personal" ? "Horizon vs Stockfish" : g.phase==="armageddon" ? "Armageddon" : "Main game"} · ${short(g.id)}` : "Waiting for a game";
   $("game-status").textContent = g ? `${g.status.replaceAll("_"," ")} · ${g.result || `${g.side_to_move} to move`}${g.reason ? ` · ${g.reason.replaceAll("_"," ")}` : ""}` : "Select or create a tournament to begin.";
-  $("suspend-game").disabled = !g || g.status!=="running";
+  $("suspend-game").disabled = !g || g.status!=="running" || g.source==="personal";
   $("suspend-game").classList.toggle("hidden", g?.status==="suspended");
   $("resume-game").classList.toggle("hidden", g?.status!=="suspended");
   $("download-pgn").disabled = !g;
@@ -46,25 +46,43 @@ function renderGame() {
 }
 function renderArena() {
   const trees = state.tournaments;
-  if (!trees.some(t => t.id===selectedTournament)) selectedTournament = trees.at(-1)?.id || "";
-  $("tournament-select").innerHTML = trees.length ? trees.map(t => `<option value="${esc(t.id)}">${t.kind==="practice" ? "Hosted practice" : "Final evaluation"} · ${short(t.id)} · seed ${t.seed}</option>`).join("") : '<option>No tournaments yet</option>';
+  const comparisons = state.games.filter(g => g.source==="personal");
+  const evaluation = state.evaluation;
+  $("evaluation-summary").classList.toggle("hidden", !evaluation);
+  if (evaluation) {
+    const e=evaluation, results=e.stockfish_games, rating=e.elo;
+    const ratingText=rating?.estimate!=null ? `${rating.estimate} provisional Elo · approximate 95% interval ${rating.approximate_95_interval.join("–")}` : rating?.upper_95!=null ? `Below ${rating.upper_95} on the provisional scale (95% upper bound)` : rating?.lower_95!=null ? `Above ${rating.lower_95} on the provisional scale (95% lower bound)` : "Estimate pending completed Stockfish games";
+    $("evaluation-summary").innerHTML=`<span class="eyebrow">HARNESS EVALUATION · ${esc(e.status)}</span><h2>${esc(e.stage)}${e.current_level && e.status==="running" ? ` · level ${e.current_level}` : ""}</h2><p>${e.selfplay_games.filter(g=>g.status==="ended").length} self-play games completed · ${results.length} / 6 Stockfish games completed · ${e.time_control.white/60}+0</p><p>${esc(ratingText)}</p><p class="hint">Model plus chessEngine native search · provisional Stockfish API anchors · small sample</p>${results.map(r=>`<span class="badge">L${r.level} · ${esc(r.colour)} · ${r.score===1 ? "Win" : r.score===0.5 ? "Draw" : r.score===0 ? "Loss" : "Unrated"}</span>`).join(" ")}${e.error ? `<p class="error">${esc(e.error)}</p>` : ""}`;
+    if (e.stage==="Stockfish" && selectedTournament===e.selfplay_tournament && comparisons.length) {selectedTournament="personal";selectedGame="";}
+  }
+  if (!(selectedTournament==="personal" && comparisons.length) && !trees.some(t => t.id===selectedTournament)) selectedTournament = comparisons.length ? "personal" : trees.at(-1)?.id || "";
+  $("tournament-select").innerHTML = (comparisons.length ? '<option value="personal">Stockfish comparison · local harness</option>' : "") + trees.map(t => `<option value="${esc(t.id)}">${t.kind==="practice" ? "Hosted practice" : "Final evaluation"} · ${short(t.id)} · seed ${t.seed}</option>`).join("") || '<option>No tournaments yet</option>';
   $("tournament-select").value = selectedTournament;
   const t = tournament();
   $("run-tournament").disabled = !t || t.status==="completed";
-  const games = state.games.filter(g => g.tournament_id===selectedTournament);
+  const games = selectedTournament==="personal" ? comparisons : state.games.filter(g => g.tournament_id===selectedTournament);
   if (!games.some(g => g.id===selectedGame)) selectedGame = games.find(g => ["running","suspended"].includes(g.status))?.id || games.at(-1)?.id || "";
+  if (currentGame()?.status!=="running" && games.some(g=>g.status==="running")) selectedGame=games.find(g=>g.status==="running").id;
   $("game-select").innerHTML = games.length ? games.map(g => `<option value="${esc(g.id)}">${short(g.id)} · ${esc(g.status)}</option>`).join("") : '<option>No games yet</option>';
   $("game-select").value = selectedGame;
   const decisive = t?.matches.filter(m => m.status!=="bye") || [];
   const complete = decisive.filter(m => m.status==="completed").length;
-  $("match-progress").textContent = `${complete} / ${t ? 2*t.entries.length-2 : 0}`;
+  const matchTotal = t ? 2*t.entries.length-2 + (t.matches.some(m=>m.stage==="F" && m.round===2) ? 1 : 0) : 0;
+  $("match-progress").textContent = `${complete} / ${matchTotal}`;
+  $("ledger-heading").textContent = selectedTournament==="personal" ? "Stockfish comparison" : "Road to the final";
+  $("ledger-note").textContent = selectedTournament==="personal" ? `Personal practice · model backed harness moves · ${(currentGame()?.practice?.opponent?.time_control?.white || 600)/60}+0` : t?.grand_final_reset ? "Double elimination · final reset if needed · joint placements" : t ? "Legacy bracket · one grand final · no reset" : "Double elimination · final reset if needed · joint placements";
+  if (selectedTournament==="personal") {
+    const g=currentGame();
+    $("match-progress").textContent = `${g?.moves.length || 0} plies`;
+    $("match-list").innerHTML = games.map(g=>`<article class="match ${g.id===selectedGame ? "selected" : ""}"><div class="match-header"><span>MODEL vs STOCKFISH</span><span>${esc(g.status.toUpperCase())}</span></div><div class="match-team"><span>${esc(teamName(g.white))}</span><span>WHITE</span></div><div class="match-team"><span>${esc(teamName(g.black))}</span><span>BLACK</span></div><p class="hint">${esc(g.result || (g.status==="running" ? "Game in progress" : "No result"))}${g.reason ? ` · ${esc(g.reason)}` : ""}</p><button data-game="${esc(g.id)}">View game</button></article>`).join("");
+  }
   if (t) {
     $("match-list").innerHTML = t.matches.filter(m => m.status!=="bye").map(m => {
       const stage = {W:"WINNERS",L:"LOSERS",F:"GRAND FINAL"}[m.stage];
       const names = m.entrants.length ? m.entrants : [null,null];
       return `<article class="match ${m.game_id===selectedGame ? "selected" : ""}"><div class="match-header"><span>${stage} / R${m.round}</span><span class="match-state ${esc(m.status)}">${esc(m.status.toUpperCase())}</span></div>${names.map(e => `<div class="match-team ${e && m.winner===e ? "winner" : ""}"><span>${esc(teamName(e))}</span><span>${e && m.winner===e ? "↗" : e ? t.losses[e] : ""}</span></div>`).join("")}<div class="match-header"><span>${m.phase==="armageddon" ? "ARMAGEDDON" : esc(m.id)}</span>${m.status==="held" ? `<button data-retry="${esc(m.id)}">Retry held match</button>` : m.game_id ? `<button data-game="${esc(m.game_id)}">View game</button>` : ""}</div></article>`;
     }).join("");
-    if (t.status==="completed") $("match-list").insertAdjacentHTML("afterbegin", `<article class="match selected"><span class="eyebrow">CHAMPION</span><h2>${esc(teamName(t.champion))}</h2><p class="hint">Runner-up: ${esc(teamName(t.runner_up))}</p></article>`);
+    if (t.status==="completed") $("match-list").insertAdjacentHTML("afterbegin", `<article class="match selected"><span class="eyebrow">CHAMPION</span><h2>${esc(teamName(t.champion))}</h2><p class="hint">Runner-up: ${esc(teamName(t.runner_up))}</p>${Object.entries(t.placements || {}).sort((a,b)=>a[1]-b[1] || a[0].localeCompare(b[0])).map(([entry,rank])=>`<div class="match-team"><span>${esc(teamName(entry))}</span><span>Place ${rank}</span></div>`).join("")}</article>`);
   }
   $("queued").textContent=state.inference.queued; $("running").textContent=state.inference.running; $("completed").textContent=state.inference.completed;
   $("capacity").textContent=`Admission limit: ${state.capacity.matches} concurrent matches / ${state.capacity.sequences} active sequences. Ordinary queueing counts on the mover's clock.`;

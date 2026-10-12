@@ -4,6 +4,7 @@ import pytest
 from conftest import competition
 
 from chess_arena import game
+from chess_arena.config import Clock
 from chess_arena.service import Arena
 
 
@@ -12,6 +13,33 @@ def terminate(arena, gid, result):
         record = tx.get("game", gid)
         game.finish(record, result, "fixture")
         tx.put("game", gid, record)
+
+
+@pytest.mark.parametrize("deciding_phase", ["main", "armageddon"])
+def test_final_replay_preserves_game_type_and_swaps_actual_colours(arena, deciding_phase):
+    arena.settings.main_clock = Clock(white=60, black=60)
+    arena.settings.armageddon_clock = Clock(white=15, black=10)
+    _, _, tree, claim = competition(arena)
+    first = claim["game"]
+    lower_finalist = first["black"]
+    terminate(arena, first["id"], "1-0")
+    tree = arena.complete(first["id"], "test-worker")
+    final = next(m for m in tree["matches"] if m["status"] == "ready")
+    decisive = arena.claim(tree["id"], final["id"], "final-worker")["game"]
+    arena.start(decisive["id"], "final-worker")
+    if deciding_phase == "armageddon":
+        terminate(arena, decisive["id"], "1/2-1/2")
+        arena.complete(decisive["id"], "final-worker")
+        decisive = arena.claim(tree["id"], final["id"], "final-worker")["game"]
+        arena.start(decisive["id"], "final-worker")
+    terminate(arena, decisive["id"], "1-0" if decisive["white"] == lower_finalist else "0-1")
+    tree = arena.complete(decisive["id"], "final-worker")
+    assert tree["status"] == "running"
+    reset = next(m for m in tree["matches"] if m["status"] == "ready")
+    replay = arena.claim(tree["id"], reset["id"], "replay-worker")["game"]
+    assert replay["phase"] == deciding_phase
+    assert (replay["white"], replay["black"]) == (decisive["black"], decisive["white"])
+    assert replay["clock"] == decisive["clock"]
 
 
 def test_draw_armageddon_swap_and_black_advancement(arena):

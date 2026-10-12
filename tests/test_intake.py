@@ -65,6 +65,14 @@ def test_adapter_rank_shape_precision_and_finite_values(arena, tmp_path):
     }
     save_file(tensors, str(path))
     assert validate_adapter(path, config, model, arena.settings)["rank"] == 31
+    # GGUF serving paths differ from the checkpoint against which a team trained.
+    model.checkpoint = "/organizer/models/base.gguf"
+    model.adapter_checkpoint = "approved"
+    assert validate_adapter(path, config, model, arena.settings)["rank"] == 31
+    model.adapter_checkpoint = "other-base"
+    with pytest.raises(ValueError, match="different base"):
+        validate_adapter(path, config, model, arena.settings)
+    model.adapter_checkpoint = "approved"
     tensors["lora_A.weight"][0, 0] = np.nan
     save_file(tensors, str(path))
     with pytest.raises(ValueError, match="Non-finite"):

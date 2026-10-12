@@ -28,18 +28,22 @@ The mock model chooses deterministic legal moves solely for organizer tests. The
 
 ## Test with Horizon
 
-The supplied K2-Horizon fork works. Its `llama-server` target was built from the existing checkout to keep the model resident and support concurrent requests, using the same model and disabled reasoning as the working CLI invocation.
+Current upstream llama.cpp supports K2 Horizon (merged October 6, 2026). The local `llama-server` and `llama-cli` builds use upstream commit `097cf33d9499b1eade67d51e16d7c75427e7b267` with Metal support, keeping the model resident and supporting concurrent requests. The gateway controls reasoning per request and defaults to disabled thinking.
 
 Start that worker:
 
 ```sh
-/Users/pixel/Downloads/llama.cpp-k2-horizon/build/bin/llama-server \
+/Users/pixel/Downloads/llama.cpp/build/bin/llama-server \
   -m /Users/pixel/Downloads/K2-Horizon-4B-Q4_K_M.gguf \
   -c 4096 -ngl 99 -np 4 --host 127.0.0.1 --port 8081 \
-  --alias horizon-dev --jinja --reasoning off --temp 0.2 --no-webui
+  --alias horizon-dev --jinja --reasoning auto --temp 0.2 --no-webui
 ```
 
-Four slots share the total context allocation, so this development registry sets a **1,024-token per-request context**, a 768-token prompt ceiling and 128-token output ceiling. Prompt limits use the server's template and tokenizer. `config/horizon-development.json` records the local GGUF hash and fork version; update these if either artifact changes. This GGUF path does not qualify as the official shared-LoRA runtime.
+Four slots share the total context allocation, so this development registry sets a **1,024-token per-request context**, a 768-token prompt ceiling and 128-token output ceiling. Prompt limits use the server's template and tokenizer. `config/horizon-development.json` records the local GGUF hash and runtime version; update these if either artifact changes. This GGUF path does not qualify as the official shared-LoRA runtime.
+
+The gateway disables thinking by default for llama.cpp, including warm-up. Participants can set `reasoning_effort` to `none`, `low`, `medium`, or `high` on an inference request to adjust thinking per turn; omission or `null` selects `none`. Start the worker with `--reasoning auto` so requests can enable thinking. The gateway applies the same thinking settings to prompt token accounting and generation. This control is supported only by the llama.cpp development backend; other backends reject explicit effort values at admission. Thinking consumes the request's existing output-token allowance and the player's clock, so a small budget can expire before a final answer appears.
+
+Move decoding excludes complete `<ifm|think>`, `<ifm|think_fast>`, `<ifm|think_faster>` and `<think>` blocks. It also handles a closing reasoning tag left in the content by the fork, such as `</ifm|think_faster>0`, without treating reasoning text as the final move. Incomplete reasoning, ambiguous answers and invalid indices still produce no selection. Private traces retain the original content and token usage.
 
 In another terminal:
 
@@ -54,19 +58,54 @@ The Horizon fixture uses a six-ply draw limit to exercise both main and Armagedd
 
 ## Verification
 
+### Local harness comparison and rating batch
+
+With the Horizon worker above and `~/stockfishAPI` running on port 8003, run the
+actual participant harness against Stockfish and display its authoritative game
+in the console:
+
+```sh
+.venv/bin/chess-arena --config config/horizon-development.json compare \
+  --harness /Users/pixel/chessEngine --model horizon-dev \
+  --stockfish-token-file /Users/pixel/stockfishAPI/data/operator-token \
+  --level 10 --seconds 600 --port 8000
+```
+
+Use a separate development configuration/database for a batch, with
+`max_plies: null`, a 180-second main clock on each side, and appropriate
+Armageddon clocks. Add `--batch --seconds 180 --port 8004` to run a two-entry
+self-play bracket followed by White/Black pairs at Stockfish API levels 3, 5 and
+7. The frontend shows progress, games and the estimate. Self-play draws can add
+Armageddon games. PGNs, inference evidence and reports are retained locally in
+`reports/`; the batch summary is `reports/horizon-evaluation.json`.
+
+The estimate measures the model **plus the native-search harness**, conditional
+on this hardware, time control and the API's uncalibrated opponent anchors.
+Self-play does not establish absolute strength and is excluded from the fit.
+Completed Stockfish games use a logistic expected-score performance fit, with
+an approximate profile-likelihood interval. All-win or all-loss samples have no
+finite point estimate and instead report a one-sided bound. The service's
+per-team incremental rating is separate from the batch performance estimate;
+neither is calibrated human/FIDE Elo. Local harness execution and practice API
+access are restricted to development mode.
+
 ```sh
 .venv/bin/pytest -q
 .venv/bin/ruff check src tests scripts
 ```
 
-Current validation: 102 automated tests pass. Game fixtures cover history-sensitive draws, mate precedence, strict clock boundaries, increments, duplicate and stale actions, promotions, castling and en passant. Bracket fixtures cover 2–65 entrants, byes, duplicate worker completion and the single grand final without reset. Integration checks run actual local harness processes, prove they stop during suspension, and test recovery, credential boundaries and inference evidence.
+Current validation: 145 automated tests pass. Game fixtures cover history-sensitive draws, mate precedence, strict clock boundaries, increments, duplicate and stale actions, promotions, castling and en passant. Bracket fixtures cover 2–65 entrants, byes, duplicate worker completion, conditional final replay with swapped colors, and joint placements. Integration checks run actual local harness processes, prove they stop during suspension, and test recovery, credential boundaries and inference evidence. Horizon regressions cover reasoning-tag cleanup, per-request thinking controls, matching prompt accounting, and truncated reasoning without a fallback selection. GGUF regressions cover source-bound adapter slots, fail-closed routing and per-model admission limits.
 
 The supplied Horizon model completed a two-entry bracket with **four games, 24 accepted moves and zero invalid moves**. All accepted moves matched authenticated Horizon outputs. A separate real-model lifecycle rehearsal passed handshake, inference, correction, off-turn pondering, cancellation, paired suspension/resume and cooperative shutdown. Reports are retained locally in `reports/horizon-smoke.json` and `reports/horizon-tournament.json`.
+
+The updated upstream runtime completed an actual `ChessEngine` two-entry fixture with **five games, 30 accepted moves, 45 inference requests and zero invalid moves or failed requests**, including the Armageddon final replay. The replay preserved the deciding game type/time control and swapped its colors. Evidence is retained in `reports/upstream-k2-smoke.json` and `reports/upstream-k2-harness-rehearsal.json`. This six-ply local Metal fixture does not establish A100 capacity or adapter compatibility.
 
 Docker execution, remote builds, PostgreSQL integration and INT4/rank-31 serving on an A40 require deployment rehearsals. Automated tests verify their command and transaction boundaries; they do not establish those hardware/runtime guarantees. No other model download is needed for the current local tests.
 
 ## Organizer operations
 
 See [the operations runbook](docs/operations.md) for intake, separate builds, adapter workers, validation, recovery, backups and the release checklist. [Architecture and development policy](docs/architecture.md) records the implemented defaults and ownership boundaries.
+
+The new A100 plan and repeatable scripts live in [deploy/runpod](deploy/runpod/README.md): rehearse on one A100 SXM, then use one Pod with four A100 SXMs. The approved four GGUFs are pinned and hashed on download; each base has a separate worker endpoint. These scripts do not rent hardware or grant official eligibility. A local example-harness smoke completed 14 games and 168 mock inference requests with the strict reset rule; all-four real-model, adapter and container-isolation rehearsals remain outstanding.
 
 `.venv`, databases, captured artifacts, credentials and private reports are ignored by Git. The implementation is on `codex/chess-arena`; no participant SDK is included.

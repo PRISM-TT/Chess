@@ -84,11 +84,24 @@ def test_complete_evaluator_with_three_entries_and_armageddon(tmp_path):
                 raise AssertionError(state)
             time.sleep(0.05)
         assert tree["status"] == "completed", state
-        assert len([m for m in tree["matches"] if m["status"] == "completed"]) == 4
-        assert len(state["games"]) == 8
+        matches = len([m for m in tree["matches"] if m["status"] == "completed"])
+        assert matches in (4, 5)
+        reset = next((m for m in tree["matches"] if m["stage"] == "F" and m["round"] == 2), None)
+        assert len(state["games"]) == 2 * matches - int(
+            bool(reset and reset.get("replay_phase") == "armageddon")
+        )
         assert all(g["status"] == "ended" and g["result"] == "1/2-1/2" for g in state["games"])
-        assert state["inference"]["completed"] >= 48
-        assert sum(tree["losses"].values()) == 4
+        assert state["inference"]["completed"] >= 6 * len(state["games"])
+        assert sum(tree["losses"].values()) == matches
+        assert tree["losses"][tree["runner_up"]] == 2
+        assert sorted(tree["placements"].values()) == [1, 2, 3]
+        if reset:
+            final = next(m for m in tree["matches"] if m["stage"] == "F" and m["round"] == 1)
+            deciding_game = next(g for g in state["games"] if g["id"] == final["accepted_result"])
+            assert reset["colours"] == {
+                "white": deciding_game["black"],
+                "black": deciding_game["white"],
+            }
         gid = state["games"][0]["id"]
         assert "[Event " in client.get(f"/v1/operator/games/{gid}/pgn", headers=AUTH).text
 

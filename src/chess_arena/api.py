@@ -131,8 +131,10 @@ def gateway_app(arena, gateway):
     return app
 
 
-def create_app(settings=None, operator_token=None, store=None, start_workers=True):
+def create_app(settings=None, operator_token=None, store=None, start_workers=True, comparison=None):
     settings = settings or Settings.load(os.environ.get("CHESS_CONFIG"))
+    if comparison and (settings.mode != "development" or not start_workers):
+        raise ValueError("Comparisons require development mode and the local gateway worker")
     operator_token = operator_token or os.environ.get("CHESS_OPERATOR_TOKEN")
     if not operator_token:
         raise ValueError("Set CHESS_OPERATOR_TOKEN or use chess-arena serve")
@@ -160,16 +162,27 @@ def create_app(settings=None, operator_token=None, store=None, start_workers=Tru
     @asynccontextmanager
     async def lifespan(app):
         store.acquire_controller()
-        task = None
+        task = comparison_task = None
         try:
             arena.recover()
             await gateway.start()
             if start_workers:
                 await runner.start()
             task = asyncio.create_task(maintain())
+            if comparison:
+                from .comparison import run_comparison
+                from .evaluation import run_evaluation
+
+                options = {k: v for k, v in comparison.items() if k != "batch"}
+                operation = run_evaluation if comparison.get("batch") else run_comparison
+                comparison_task = asyncio.create_task(operation(app, **options))
+                app.state.comparison_task = comparison_task
             yield
         finally:
             try:
+                if comparison_task:
+                    comparison_task.cancel()
+                    await asyncio.gather(comparison_task, return_exceptions=True)
                 if task:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -205,7 +218,8 @@ def create_app(settings=None, operator_token=None, store=None, start_workers=Tru
             games = [
                 {
                     "id": g["id"],
-                    "source": "hosted",
+                    "source": g.get("source", "hosted"),
+                    "practice": g.get("practice"),
                     "tournament_id": g.get("tournament_id"),
                     "phase": g.get("phase"),
                     **game.observe(g, arena.now()),
@@ -215,8 +229,10 @@ def create_app(settings=None, operator_token=None, store=None, start_workers=Tru
             traces = tx.all("inference")
             submissions = tx.all("submission")
             capacity = tx.get("meta", "capacity", False)
+            evaluation = tx.get("meta", "evaluation", False)
         return {
             "teams": teams,
+            "evaluation": evaluation,
             "entries": entries,
             "tournaments": tournaments,
             "games": games,

@@ -179,6 +179,69 @@ def test_decoders_and_unknown_controls():
         )
 
 
+@pytest.mark.parametrize("tag", ["ifm|think", "ifm|think_fast", "ifm|think_faster", "think"])
+def test_reasoning_markup_decodes_only_the_final_selection(tag):
+    candidates = ["e2e4", "d2d4"]
+    assert decode_move(f"</{tag}>0", "candidate_index", candidates) == "e2e4"
+    assert decode_move(f"<{tag}>1</{tag}>0", "candidate_index", candidates) == "e2e4"
+    assert decode_move(f"Consider index 1.</{tag}>0", "candidate_index", candidates) == "e2e4"
+    assert decode_move(f"<{tag}>e2e4</{tag}>d2d4") == "d2d4"
+    assert decode_move(f"Considering e2e4.</{tag}>d2d4") == "d2d4"
+    assert decode_move(f'<{tag}>e2e4</{tag}>{{"uci":"a7a8q"}}') == "a7a8q"
+    assert decode_move(f"<{tag}>0", "candidate_index", candidates) is None
+    assert decode_move(f"<{tag}>e2e4") is None
+    assert decode_move(f"<{tag}>0</{tag}>", "candidate_index", candidates) is None
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "</ifm|think_faster>0 or 1",
+        "</ifm|think_faster>-1",
+        "</ifm|think_faster>2",
+        "</ifm|think_faster>0.0",
+        "<ifm|think>1</ifm|think_fast>0",
+        "0<ifm|think>reasoning</ifm|think>1",
+        "<unknown>0</unknown>",
+    ],
+)
+def test_reasoning_cleanup_does_not_invent_a_candidate(output):
+    assert decode_move(output, "candidate_index", ["e2e4", "d2d4"]) is None
+
+
+def test_reasoning_cleanup_preserves_uci_ambiguity():
+    assert decode_move("</ifm|think_faster>e2e4 or d2d4") is None
+    assert decode_move("e2<ifm|think>reasoning</ifm|think>e4") is None
+
+
+async def test_reasoning_controls_rejected_before_admission_on_other_backends(arena):
+    _, _, _, claim = competition(arena)
+    record = claim["game"]
+    gateway = Gateway(arena)
+    try:
+        with pytest.raises(ValueError, match="llama.cpp backend"):
+            gateway.submit(
+                claim["credentials"][record["white"]], request(record, reasoning_effort="low")
+            )
+        assert not gateway.outstanding and not gateway.queues
+        with arena.store.transaction() as tx:
+            assert not tx.all("inference")
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.parametrize("effort", ["minimal", "max", "off", 1, True])
+def test_unknown_reasoning_efforts_rejected(effort):
+    with pytest.raises(ValidationError):
+        Request(
+            game_id="g",
+            attempt_id="a",
+            position_version=0,
+            messages=[{"role": "user", "content": "move"}],
+            reasoning_effort=effort,
+        )
+
+
 async def test_cancelled_queue_node_cannot_release_replacement_request(arena):
     _, _, _, claim = competition(arena)
     record = claim["game"]

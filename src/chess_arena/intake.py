@@ -38,7 +38,7 @@ def validate_adapter(path, config_path, model, settings):
         raise ValueError("Adapter must be a rank-31 LoRA")
     if config.get("rank_pattern") or config.get("use_dora") or config.get("modules_to_save"):
         raise ValueError("Unsupported adapter tensor layout")
-    if config.get("base_model_name_or_path") != model.checkpoint:
+    if config.get("base_model_name_or_path") != (model.adapter_checkpoint or model.checkpoint):
         raise ValueError("Adapter belongs to a different base checkpoint")
     if not model.adapter_shapes:
         raise ValueError("Approved tensor names/shapes are missing from the registry")
@@ -209,7 +209,11 @@ class Intake:
                 if not folder.exists():
                     with tempfile.TemporaryDirectory(prefix="capture-", dir=self.root) as staged:
                         staging = Path(staged) / "artifact"
-                        extract_source(archive, staging / "source")
+                        extract_source(
+                            archive,
+                            staging / "source",
+                            max_bytes=self.arena.settings.source_max_bytes,
+                        )
                         shutil.copyfile(archive, staging / "source.tar")
                         try:
                             staging.rename(folder)

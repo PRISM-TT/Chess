@@ -5,6 +5,68 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .intake import hash_file
+
+
+def llama_worker_command(settings, model_id, binary):
+    """Launch a pinned GGUF base with immutable, organizer-registered adapters.
+
+    GGUF serving remains development-only until architecture/adapter hardware
+    rehearsals and the official release checks have been updated and approved.
+    """
+    model = settings.models[model_id]
+    if model.backend != "llamacpp" or model.quantization != "Q4_K_M":
+        raise ValueError("This launcher requires the approved llama.cpp GGUF backend")
+    endpoint = urlparse(model.url)
+    if endpoint.scheme != "http" or endpoint.hostname not in ("127.0.0.1", "localhost"):
+        raise ValueError("Model workers must bind the evaluation host's loopback interface")
+    base = Path(model.checkpoint)
+    if hash_file(base) != model.revision:
+        raise ValueError("Base GGUF differs from frozen registry")
+    slots = model.max_sequences or settings.active_sequences
+    command = [
+        str(binary),
+        "-m",
+        str(base),
+        "-ngl",
+        "99",
+        "-c",
+        str(model.context_tokens * slots),
+        "-np",
+        str(slots),
+        "-t",
+        "2",
+        "-tb",
+        "2",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(endpoint.port or 8081),
+        "--alias",
+        model.served_name,
+        "--jinja",
+        "--reasoning",
+        "auto",
+        "--temp",
+        "0.2",
+        "--no-webui",
+        "--lora-init-without-apply",
+    ]
+    artifact_root = Path(settings.artifact_dir).resolve()
+    for adapter in sorted(model.llama_adapters.values(), key=lambda item: item.slot):
+        path = Path(adapter.path).resolve()
+        if not path.is_relative_to(artifact_root):
+            raise ValueError("Only organizer-captured GGUF adapter artifacts can be loaded")
+        if not settings.adapter_max_bytes or path.stat().st_size > settings.adapter_max_bytes:
+            raise ValueError("GGUF adapter exceeds the prescribed byte cap")
+        if hash_file(path) != adapter.sha256:
+            raise ValueError("Converted GGUF adapter differs from frozen registry")
+        with path.open("rb") as handle:
+            if handle.read(4) != b"GGUF":
+                raise ValueError("Adapter is not a GGUF artifact")
+        command += ["--lora", str(path)]
+    return command
+
 
 def worker_command(settings, model_id, entries):
     if model_id not in settings.models:

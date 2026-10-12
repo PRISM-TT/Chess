@@ -10,6 +10,8 @@ import json
 import re
 import time
 from collections import OrderedDict, deque
+from pathlib import Path
+from typing import Literal
 
 import chess
 import httpx
@@ -42,11 +44,38 @@ class Request(Strict):
     target_fen: str | None = None
     decoding: str = "uci"
     candidates: list[str] = Field(default_factory=list, max_length=256)
+    reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
+
+
+def final_answer(content):
+    """Exclude reasoning blocks and K2 closing tags left by the serving parser."""
+    text = content.strip()
+    tag = r"(?:ifm\|think(?:_fast(?:er)?)?|think)"
+    while opening := re.search(r"<(" + tag + r")>", text):
+        closing_tag = f"</{opening.group(1)}>"
+        end = text.find(closing_tag, opening.end())
+        if end < 0:
+            return ""
+        text = text[: opening.start()] + " " + text[end + len(closing_tag) :]
+    # The opening tag can be part of the template's assistant prefill, absent
+    # from the response. Everything through its closing tag is reasoning.
+    closings = list(re.finditer(r"</" + tag + r">", text))
+    if closings:
+        text = text[closings[-1].end() :]
+    return text.strip()
+
+
+def llama_reasoning_controls(effort=None):
+    effort = effort or "none"
+    return {
+        "reasoning_effort": effort,
+        "chat_template_kwargs": {"enable_thinking": effort != "none"},
+    }
 
 
 def decode_move(content, mode="uci", candidates=None):
     """One unambiguous UCI token, JSON uci field, or an explicitly recorded index."""
-    text = content.strip()
+    text = final_answer(content)
     if mode == "candidate_index":
         try:
             index = int(text)
@@ -69,6 +98,7 @@ class Gateway:
         self.queues = OrderedDict()
         self.outstanding = {}
         self.active = {}
+        self.active_models = {}
         self.wake = asyncio.Event()
         self.dispatcher = None
         self.closed = False
@@ -94,18 +124,48 @@ class Gateway:
             raise ValueError("Frozen model registry differs from running registry")
         if model.backend == "mock":
             return
-        served = entry["adapter"]["served_name"] if entry.get("adapter") else model.served_name
+        routing = await self.routing(model, entry.get("adapter"))
         response = await self.client.post(
             model.url.rstrip("/") + "/v1/chat/completions",
             json={
-                "model": served,
+                **routing,
                 "messages": [{"role": "user", "content": "Reply OK"}],
                 "max_tokens": 1,
                 "temperature": 0,
                 "stream": False,
+                **(llama_reasoning_controls() if model.backend == "llamacpp" else {}),
             },
         )
         response.raise_for_status()
+
+    async def routing(self, model, adapter):
+        """Bind adapter IDs from organizer state, never from participant requests.
+
+        llama.cpp has one model alias; adapters are selected per request using
+        numeric slots. Always send an explicit list, including [] for base-only
+        entries, so server-global adapter defaults cannot leak between teams.
+        """
+        if model.backend != "llamacpp":
+            return {"model": adapter["served_name"] if adapter else model.served_name}
+        routing = {"model": model.served_name, "lora": []}
+        if not adapter:
+            return routing
+        registered = model.llama_adapters.get(adapter["served_name"])
+        if not registered or registered.source_digest != adapter["digest"]:
+            raise ValueError("Entry adapter is not registered on this llama.cpp worker")
+        response = await self.client.get(model.url.rstrip("/") + "/lora-adapters")
+        response.raise_for_status()
+        loaded = response.json()
+        if not isinstance(loaded, list):
+            raise ValueError("Worker did not report its adapter registry")
+        matches = [item for item in loaded if item.get("id") == registered.slot]
+        if (
+            len(matches) != 1
+            or Path(matches[0]["path"]).resolve() != Path(registered.path).resolve()
+        ):
+            raise ValueError("Worker adapter slot differs from frozen organizer registry")
+        routing["lora"] = [{"id": registered.slot, "scale": 1.0}]
+        return routing
 
     def submit(self, token, request: Request):
         settings = self.arena.settings
@@ -125,13 +185,19 @@ class Gateway:
                 raise PermissionError("Inference is bound to another attempt")
             if record["status"] != "running":
                 raise ValueError("Inference admission closed for this attempt")
-            self.arena.check_worker(tx, record, record["worker"])
+            if record.get("source") == "personal":
+                if self.arena.settings.mode != "development":
+                    raise PermissionError("Local comparison inference requires development mode")
+            else:
+                self.arena.check_worker(tx, record, record["worker"])
             if request.position_version != record["version"]:
                 raise ValueError("Stale observation")
             key = (record["id"], entry_id)
             if key in self.outstanding:
                 raise ValueError("One outstanding inference request per agent")
             entry = tx.get("entry", entry_id)
+            if request.reasoning_effort is not None and entry["model"]["backend"] != "llamacpp":
+                raise ValueError("Reasoning effort controls require the llama.cpp backend")
             fen = request.target_fen or game.board_of(record).fen()
             board = chess.Board(fen)
             if not board.is_valid():
@@ -164,16 +230,32 @@ class Gateway:
         while not self.closed:
             await self.wake.wait()
             self.wake.clear()
+            skipped = 0
             while self.queues and len(self.active) < self.arena.settings.active_sequences:
                 team, queue = self.queues.popitem(last=False)
-                request_id = queue.popleft()
-                if queue:
-                    self.queues[team] = queue
+                request_id = queue[0]
                 with self.arena.store.transaction() as tx:
                     trace = tx.get("inference", request_id)
                 if trace["status"] == "cancelled":
+                    queue.popleft()
+                    if queue:
+                        self.queues[team] = queue
                     self.release_outstanding(trace)
+                    skipped = 0
                     continue
+                model_id = trace["model_id"]
+                limit = self.arena.settings.models[model_id].max_sequences
+                if limit and sum(mid == model_id for mid in self.active_models.values()) >= limit:
+                    self.queues[team] = queue
+                    skipped += 1
+                    if skipped >= len(self.queues):
+                        break  # Wake when a worker completes; do not spin on full bases.
+                    continue
+                skipped = 0
+                queue.popleft()
+                if queue:
+                    self.queues[team] = queue
+                self.active_models[request_id] = model_id
                 self.active[request_id] = asyncio.create_task(self.execute(request_id))
 
     def release_outstanding(self, trace):
@@ -255,6 +337,7 @@ class Gateway:
         finally:
             self.release_outstanding(trace)
             self.active.pop(request_id, None)
+            self.active_models.pop(request_id, None)
             self.wake.set()
 
     async def generate(self, trace):
@@ -263,6 +346,11 @@ class Gateway:
             raise ValueError("Frozen registry mismatch")
         request = trace["request"]
         messages = request["messages"]
+        reasoning = (
+            llama_reasoning_controls(request.get("reasoning_effort"))
+            if model.backend == "llamacpp"
+            else {}
+        )
         if model.backend == "mock":
             prompt_count = sum(len(m["content"].split()) for m in messages)
             if (
@@ -287,17 +375,18 @@ class Gateway:
                 },
                 "stop",
             )
-        served = trace["adapter"]["served_name"] if trace["adapter"] else model.served_name
+        routing = await self.routing(model, trace["adapter"])
         if model.backend == "vllm":
             tokens = await self.client.post(
                 model.url.rstrip("/") + "/tokenize",
-                json={"model": served, "messages": messages, "add_generation_prompt": True},
+                json={**routing, "messages": messages, "add_generation_prompt": True},
             )
             tokens.raise_for_status()
             prompt_count = tokens.json()["count"]
         elif model.backend == "llamacpp":
             template = await self.client.post(
-                model.url.rstrip("/") + "/apply-template", json={"messages": messages}
+                model.url.rstrip("/") + "/apply-template",
+                json={"messages": messages, **reasoning},
             )
             template.raise_for_status()
             tokens = await self.client.post(
@@ -315,12 +404,13 @@ class Gateway:
         ):
             raise PromptLimitError("Prompt/context limit exceeded")
         body = {
-            "model": served,
+            **routing,
             "messages": messages,
             "max_tokens": request["max_tokens"],
             "temperature": request["temperature"],
             "top_p": request["top_p"],
             "stream": False,
+            **reasoning,
         }
         if request["stop"]:
             body["stop"] = request["stop"]

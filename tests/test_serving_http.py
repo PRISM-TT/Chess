@@ -5,8 +5,54 @@ import pytest
 from conftest import competition
 from test_inference import request, terminal
 
-from chess_arena.config import Model
-from chess_arena.inference import Gateway
+from chess_arena.config import LlamaAdapter, Model
+from chess_arena.inference import Gateway, Request
+
+
+@pytest.mark.parametrize("fault", ["unregistered", "source_changed", "slot_missing", "wrong_path"])
+async def test_llama_adapter_mismatch_fails_before_generation(arena, fault):
+    registered = LlamaAdapter(
+        slot=0, source_digest="b" * 64, path="/artifacts/team/adapter.gguf", sha256="c" * 64
+    )
+    model = Model(
+        checkpoint="base",
+        revision="a" * 64,
+        tokenizer_revision="a" * 64,
+        served_name="base",
+        backend="llamacpp",
+        url="http://model-worker",
+        llama_adapters={"team": registered} if fault != "unregistered" else {},
+    )
+    adapter = {"served_name": "team", "digest": "d" * 64 if fault == "source_changed" else "b" * 64}
+    calls = []
+
+    def respond(incoming):
+        calls.append(incoming.url.path)
+        return httpx.Response(
+            200,
+            json=[]
+            if fault == "slot_missing"
+            else [
+                {
+                    "id": 0,
+                    "path": "/artifacts/other/adapter.gguf"
+                    if fault == "wrong_path"
+                    else registered.path,
+                    "scale": 0,
+                }
+            ],
+        )
+
+    gateway = Gateway(arena)
+    await gateway.client.aclose()
+    gateway.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    try:
+        with pytest.raises(ValueError, match="adapter"):
+            await gateway.routing(model, adapter)
+        assert "/v1/chat/completions" not in calls
+        assert await gateway.routing(model, None) == {"model": "base", "lora": []}
+    finally:
+        await gateway.close()
 
 
 @pytest.mark.parametrize("backend", ["vllm", "llamacpp"])
@@ -19,6 +65,16 @@ async def test_exact_prompt_limits_and_registered_adapter_routing(arena, backend
         backend=backend,
         url="http://model-worker",
         context_tokens=4096,
+        llama_adapters={
+            "registered-rank31": {
+                "slot": 0,
+                "source_digest": "b" * 64,
+                "path": "/artifacts/team/adapter.gguf",
+                "sha256": "c" * 64,
+            }
+        }
+        if backend == "llamacpp"
+        else {},
     )
     arena.settings.models["dev-mock"] = model
     _, entries, _, claim = competition(arena)
@@ -26,12 +82,23 @@ async def test_exact_prompt_limits_and_registered_adapter_routing(arena, backend
     owner = record["white"]
     with arena.store.transaction() as tx:
         entry = tx.get("entry", owner)
-        entry["adapter"] = {"served_name": "registered-rank31", "digest": "adapter"}
+        entry["adapter"] = {"served_name": "registered-rank31", "digest": "b" * 64}
         tx.put("entry", owner, entry)
     calls = []
     prompt_count = [12]
 
     def respond(incoming):
+        if incoming.url.path == "/lora-adapters":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 0,
+                        "path": "/artifacts/team/adapter.gguf",
+                        "scale": 0,
+                    }
+                ],
+            )
         body = json.loads(incoming.content)
         calls.append((incoming.url.path, body))
         if incoming.url.path == "/apply-template":
@@ -60,7 +127,9 @@ async def test_exact_prompt_limits_and_registered_adapter_routing(arena, backend
         trace = await terminal(gateway, token, rid)
         assert trace["status"] == "completed" and trace["selected_move"] == "e2e4"
         completion = next(body for path, body in calls if path == "/v1/chat/completions")
-        assert completion["model"] == "registered-rank31"
+        assert completion["model"] == ("base" if backend == "llamacpp" else "registered-rank31")
+        if backend == "llamacpp":
+            assert completion["lora"] == [{"id": 0, "scale": 1.0}]
         assert (
             completion["seed"] == 42
             and completion["temperature"] == 0.2
@@ -74,6 +143,107 @@ async def test_exact_prompt_limits_and_registered_adapter_routing(arena, backend
         assert trace["status"] == "failed" and trace["failure_kind"] == "invalid_input"
         assert not any(path == "/v1/chat/completions" for path, _ in calls)
         assert arena.get_game(record["id"])["status"] == "running"
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.parametrize(
+    "effort,output,finish_reason,selected_move",
+    [
+        (None, "0", "stop", "e2e4"),
+        ("none", "0", "stop", "e2e4"),
+        ("low", "</ifm|think_faster>0", "stop", "e2e4"),
+        ("medium", "Consider index 1.</ifm|think>0", "stop", "e2e4"),
+        ("high", "0", "stop", "e2e4"),
+        ("high", "", "length", None),
+        ("low", "<ifm|think_faster>0", "length", None),
+    ],
+)
+async def test_horizon_reasoning_controls_tokenization_and_move_evidence(
+    arena, effort, output, finish_reason, selected_move
+):
+    arena.settings.models["dev-mock"] = Model(
+        checkpoint="K2-Horizon-4B-Q4_K_M.gguf",
+        revision="a" * 40,
+        tokenizer_revision="a" * 40,
+        served_name="horizon-dev",
+        backend="llamacpp",
+        url="http://model-worker",
+    )
+    _, entries, _, claim = competition(arena)
+    record = claim["game"]
+    owner = record["white"]
+    calls = []
+
+    def respond(incoming):
+        body = json.loads(incoming.content)
+        calls.append((incoming.url.path, body))
+        if incoming.url.path == "/apply-template":
+            return httpx.Response(200, json={"prompt": "formatted prompt"})
+        if incoming.url.path == "/tokenize":
+            return httpx.Response(200, json={"tokens": [1] * 12})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": output}, "finish_reason": finish_reason}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+            },
+        )
+
+    gateway = Gateway(arena)
+    await gateway.client.aclose()
+    gateway.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    await gateway.start()
+    try:
+        entry = next(e for e in entries if e["id"] == owner)
+        await gateway.warm(entry)
+        warm_body = calls[-1][1]
+        assert warm_body["lora"] == []
+        assert warm_body["reasoning_effort"] == "none"
+        assert warm_body["chat_template_kwargs"] == {"enable_thinking": False}
+        calls.clear()
+        token = claim["credentials"][owner]
+        rid = gateway.submit(
+            token,
+            Request(
+                game_id=record["id"],
+                attempt_id=record["attempt_id"],
+                position_version=record["version"],
+                messages=[{"role": "user", "content": "0=e2e4. Output 0."}],
+                max_tokens=128,
+                decoding="candidate_index",
+                candidates=["e2e4"],
+                reasoning_effort=effort,
+            ),
+        )
+        trace = await terminal(gateway, token, rid)
+        assert trace["status"] == "completed" and trace["selected_move"] == selected_move
+        assert trace["output"] == output
+        assert trace["finish_reason"] == finish_reason
+        assert trace["usage"] == {"prompt_tokens": 12, "completion_tokens": 4}
+        template = next(body for path, body in calls if path == "/apply-template")
+        completion = next(body for path, body in calls if path == "/v1/chat/completions")
+        assert completion["lora"] == []
+        expected_effort = effort or "none"
+        for body in (template, completion):
+            assert body["reasoning_effort"] == expected_effort
+            assert body["chat_template_kwargs"] == {"enable_thinking": expected_effort != "none"}
+        if selected_move is None:
+            assert not arena.get_game(record["id"])["moves"]
+            return
+        assert arena.action(
+            record["id"],
+            owner,
+            {
+                "game_id": record["id"],
+                "attempt_id": record["attempt_id"],
+                "position_version": record["version"],
+                "action_id": "horizon-reasoning",
+                "action": "move",
+                "uci": trace["selected_move"],
+                "evidence": {"request_id": rid},
+            },
+        )["accepted"]
     finally:
         await gateway.close()
 

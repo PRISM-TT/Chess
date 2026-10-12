@@ -21,6 +21,15 @@ class Clock(Strict):
     increment: float = Field(default=0, ge=0)
 
 
+class LlamaAdapter(Strict):
+    """Organizer registration of a validated source and its converted GGUF."""
+
+    slot: int = Field(ge=0)
+    source_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    path: str
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class Model(Strict):
     checkpoint: str
     revision: str
@@ -38,6 +47,17 @@ class Model(Strict):
     resident_verified: bool = False
     gpu_memory_utilization: float | None = Field(default=None, gt=0, lt=1)
     runtime_version: str | None = None
+    max_sequences: int | None = Field(default=None, ge=1)
+    llama_adapters: dict[str, LlamaAdapter] = Field(default_factory=dict)
+    adapter_checkpoint: str | None = None
+
+    @field_validator("llama_adapters")
+    @classmethod
+    def validate_llama_adapters(cls, value):
+        slots = sorted(adapter.slot for adapter in value.values())
+        if slots != list(range(len(slots))):
+            raise ValueError("llama.cpp adapter slots must be distinct and contiguous from zero")
+        return value
 
 
 class Settings(Strict):
@@ -45,8 +65,10 @@ class Settings(Strict):
     ruleset: str = "triad-chess-dev-v1"
     database_url: str = "sqlite:///data/arena.db"
     artifact_dir: str = "data/artifacts"
-    main_clock: Clock = Field(default_factory=lambda: Clock(white=180, black=180, increment=2))
-    armageddon_clock: Clock = Field(default_factory=lambda: Clock(white=120, black=90))
+    main_clock: Clock = Field(default_factory=lambda: Clock(white=600, black=600, increment=0))
+    armageddon_clock: Clock = Field(
+        default_factory=lambda: Clock(white=600, black=600, increment=0)
+    )
     invalid_limit: int = Field(default=3, ge=1)
     max_plies: int | None = Field(default=None, ge=1)
     active_matches: int = Field(default=2, ge=1)
@@ -63,6 +85,7 @@ class Settings(Strict):
     workspace_mb: int = Field(default=64, ge=1)
     log_bytes: int = Field(default=65536, ge=1024)
     adapter_max_bytes: int | None = Field(default=None, gt=0)
+    source_max_bytes: int = Field(default=256 * 1024 * 1024, gt=0)
     adapter_dtype: Literal["F16", "BF16", "F32"] | None = None
     models: dict[str, Model] = Field(
         min_length=1,
@@ -107,8 +130,6 @@ class Settings(Strict):
             errors.append("Adapter byte cap and dtype are required")
         if not self.cutoff_utc:
             errors.append("Submission cutoff is required")
-        if self.armageddon_clock.black >= self.armageddon_clock.white:
-            errors.append("Armageddon Black must have less time")
         if self.recovery_policy == "operator-hold":
             errors.append("Publish the recovery policy")
         if self.database_url.startswith("sqlite"):

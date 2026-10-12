@@ -158,7 +158,7 @@ class Arena:
             if active_teams.intersection(tx.get("entry", e)["team_id"] for e in match["entrants"]):
                 raise ValueError("A team already has an active match")
             colours = bracket.assign_colours(tree, match)
-            if match["phase"] == "armageddon":
+            if match["phase"] == "armageddon" and match.get("replay_phase") != "armageddon":
                 colours = {"white": colours["black"], "black": colours["white"]}
             match["generation"] += 1
             match.update(
@@ -370,7 +370,11 @@ class Arena:
                 match.update(phase="armageddon", status="ready", lease=None)
             else:
                 winner = record["white"] if record["result"] == "1-0" else record["black"]
-                bracket.accept(tree, match["id"], winner, record["generation"], game_id)
+                bracket.accept(
+                    tree, match["id"], winner, record["generation"], game_id,
+                    decisive_colours={"white": record["white"], "black": record["black"]},
+                    decisive_phase=record["phase"],
+                )
             tx.put("tournament", tree["id"], tree)
             tx.append(
                 "game_result_accepted",
@@ -428,7 +432,7 @@ class Arena:
         with self.store.transaction() as tx:
             ended = []
             for record in tx.all("game"):
-                if record["id"] in skip:
+                if record["id"] in skip or record.get("source") == "personal":
                     continue
                 if game.tick(record, self.now()):
                     tx.put("game", record["id"], record)

@@ -39,6 +39,17 @@ def main():
     serve = commands.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+    compare = commands.add_parser("compare", help="Show a local harness vs Stockfish API game")
+    compare.add_argument("--harness", required=True)
+    compare.add_argument("--stockfish-url", default="http://127.0.0.1:8003")
+    compare.add_argument("--stockfish-token-file", required=True)
+    compare.add_argument("--model", default="horizon-dev")
+    compare.add_argument("--colour", choices=["white", "black"], default="white")
+    compare.add_argument("--level", type=int, choices=range(1, 11), default=10)
+    compare.add_argument("--seconds", type=float, default=600)
+    compare.add_argument("--host", default="127.0.0.1")
+    compare.add_argument("--port", type=int, default=8000)
+    compare.add_argument("--batch", action="store_true", help="Self-play followed by paired Stockfish levels 3, 5, 7")
     commands.add_parser("token", help="Print this local deployment's operator credential")
     commands.add_parser("check-release")
     commands.add_parser("write-dev-config")
@@ -81,6 +92,10 @@ def main():
     worker.add_argument(
         "--candidate-adapter", action="append", default=[], metavar="SUBMISSION=ALIAS"
     )
+    gguf_worker = commands.add_parser("gguf-worker", help="Launch a verified GGUF development worker")
+    gguf_worker.add_argument("model_id")
+    gguf_worker.add_argument("--runtime-bin", required=True)
+    gguf_worker.add_argument("--print-command", action="store_true")
     args = parser.parse_args()
     settings = Settings.load(args.config)
     if args.command == "token":
@@ -93,7 +108,7 @@ def main():
             json.dumps({"ready": not errors, "errors": errors, "digest": settings.digest}, indent=2)
         )
         sys.exit(1 if errors else 0)
-    elif args.command == "serve":
+    elif args.command in ("serve", "compare"):
         from .api import create_app
 
         print(f"Arena console: http://{args.host}:{args.port}")
@@ -103,8 +118,22 @@ def main():
         print(
             f"Mode: {settings.mode}. Official release gates: {len(settings.release_errors())} unresolved."
         )
+        comparison = None
+        if args.command == "compare":
+            if args.model not in settings.models:
+                parser.error("Unknown comparison model")
+            if not 10 <= args.seconds <= 3600:
+                parser.error("--seconds must be between 10 and 3600")
+            comparison = {
+                "harness_path": str(Path(args.harness).expanduser().resolve()),
+                "stockfish_url": args.stockfish_url,
+                "stockfish_token": Path(args.stockfish_token_file).expanduser().read_text().strip(),
+                "model_id": args.model, "colour": args.colour, "level": args.level,
+                "seconds": args.seconds,
+                "batch": args.batch,
+            }
         uvicorn.run(
-            create_app(settings, operator_secret()),
+            create_app(settings, operator_secret(), comparison=comparison),
             host=args.host,
             port=args.port,
             access_log=False,
@@ -137,6 +166,14 @@ def main():
                 response = client.post(f"/v1/operator/tournaments/{tournament_id}/run")
                 response.raise_for_status()
             print(tournament_id)
+    elif args.command == "gguf-worker":
+        from .workers import llama_worker_command
+
+        command = llama_worker_command(settings, args.model_id, args.runtime_bin)
+        if args.print_command:
+            print(shlex.join(command))
+        else:
+            subprocess.run(command, check=True)
     elif args.command == "model-worker":
         from .workers import verify_runtime, worker_command
 
