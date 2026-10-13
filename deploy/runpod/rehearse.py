@@ -14,7 +14,6 @@ import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from serve import config, gpu_devices
 
 from chess_arena.api import create_app
 from chess_arena.config import Clock, Settings
@@ -55,8 +54,7 @@ def main():
     if args.config:
         settings = Settings.load(str(args.config))
     else:
-        manifest = json.loads((root / "models/manifest.json").read_text())
-        settings = Settings.model_validate(config(root, manifest, len(gpu_devices())))
+        parser.error("Supply --config; tournaments now run on the local organizer host")
     if settings.mode != "development":
         raise ValueError("Trusted local harnesses are restricted to development mode")
     database = report.with_suffix(".db")

@@ -22,6 +22,7 @@ def candidate_identity(submission, settings):
         "image_digest": submission["image_digest"],
         "model_id": submission["manifest"]["model_id"],
         "adapter_digest": submission["adapter"]["digest"] if submission["adapter"] else None,
+        "remote_artifact": submission["adapter"].get("remote_artifact") if submission["adapter"] else None,
         "config_digest": settings.digest,
     }
 
@@ -39,9 +40,13 @@ async def rehearse(
         raise ValueError("Official candidate validation requires Docker")
     adapter = submission["adapter"]
     if adapter:
-        if not adapter_serving_alias:
+        if settings.remote_inference:
+            if not adapter.get("remote_artifact"):
+                raise ValueError("Convert and upload the candidate adapter before validation")
+        elif not adapter_serving_alias:
             raise ValueError("Register the candidate adapter on its model worker before validation")
-        adapter = adapter | {"served_name": adapter_serving_alias}
+        else:
+            adapter = adapter | {"served_name": adapter_serving_alias}
     report = {
         "identity": candidate_identity(submission, settings),
         "started_at": time.time(),

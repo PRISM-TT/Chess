@@ -8,3 +8,4 @@ data/
 .env
 config/local.json
 reports/
+.DS_Store

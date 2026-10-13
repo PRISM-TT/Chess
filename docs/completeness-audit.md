@@ -25,14 +25,14 @@ by this audit.
 | R03 | Optional rank-1-through-32 LoRA with prescribed shape/dtype/byte cap | Intake validates rank, schema, byte cap, finite tensors and base identity. Serving aliases are isolated and failures do not fall back. Byte cap/dtype/schema and actual INT4/rank-32 serving need approval/rehearsal. |
 | R04 | Team-chosen training data; Stockfish labels/rewards permitted | Documented policy. Training and dataset preparation are participant work. The new API is personal game play, not an unlimited analysis/label-generation endpoint. |
 | R05 | Participant harness/Dockerfile, permitted custom tools, LLM selects move | Arbitrary JSONL executables, Docker isolation commands, evidence correlation and human provenance attestation exist. Evidence is not proof of causal LLM ownership. Actual container/build isolation and compliant/noncompliant examples require event review. |
-| R06 | Shared organizer inference, frozen base/optional adapter | Authenticated attempt-scoped HTTP over a mounted Unix socket; no participant model override; usage and cancellation records. Real vLLM backend behavior remains a deployment rehearsal. |
-| R07 | PvP double elimination; main draw → swapped-colour Armageddon | Persisted bracket DAG, byes, seed draw, main-colour balancing, tiebreak and separate chess/bracket results are implemented/tested. Main clocks are 10+0 and Armageddon clocks are 5+3; withdrawals and placement ties remain policy decisions. |
+| R06 | Organizer inference, frozen base/optional adapter; shared runtime superseded | Local authenticated Unix socket forwards to dedicated RunPod workers. Atomic pairs, startup-bound adapters, leases, cancellation and paired barriers implemented; real GPU/adapter rehearsals remain required. |
+| R07 | PvP double elimination; main draw → swapped-colour Armageddon | Persisted bracket DAG, byes, seed draw, main-colour balancing, tiebreak and separate chess/bracket results are implemented/tested. Main clocks are 10+0 and Armageddon clocks are 5+3. Lower placements share ranks by losers-bracket elimination round; withdrawal handling remains a policy decision. |
 | R08 | Exactly one hosted practice tournament; private feedback; random final seeds | One practice bracket per database, immutable snapshots, private reports and seed-based final draw implemented. Feedback cutoff, event schedule, eligibility/replacement policy and actual throughput remain open. |
 | R09 | Continuous personal Stockfish API, selected colour/level/clocks, local agent | Newly implemented API and SDK client/CLI. White/Black/random, levels 1–10, default 600/600/+0 seconds. Real Stockfish and HTTP tested. Event uptime, Linux executable and reserved CPU capacity still require deployment. |
 | R10 | One continuous personal-practice rating per team across agent changes | Newly implemented durable rating and exactly-once updates, captured profile/policy, metadata and history. Anchors are explicitly provisional internal values; empirical calibration and numeric uncertainty estimates remain open. |
-| R11 | One A40, 48 GB, flexible finals window | Resource/residency/release settings exist. This machine is an arm64 Mac, not the A40 evaluation host. No actual A40 capacity result is claimed. |
+| R11 | Configurable rented GPU capacity, flexible finals window | Measured per-model reservations and GPU profiles replace the fixed A40 layout. Default is two matches/four independent workers. The example profile is unmeasured; no hardware capacity result is claimed. |
 | R12 | Grand-final reset if the undefeated finalist loses | Implemented and covered by bracket tests; an undefeated finalist must receive a second match loss to be eliminated. |
-| R13 | Concurrent official games and shared GPU batching; adjustable concurrency | Match admission, team-fair inference queue, adjustable limit and separate model endpoints exist. Compatible requests rely on vLLM continuous batching. Actual GPU batching/residency/fairness under intended load is unverified. |
+| R13 | Concurrent official games; shared batching superseded by dedicated player processes | Adjustable admission, atomic remote worker pairs and independent model/adapter contexts implemented. Processes may share physical GPUs; cross-team inference batching is removed. Full-load hardware performance remains unverified. |
 | R14 | Normal clocks, off-clock pondering, preload, paired suspension | Monotonic clocks and trusted JSONL receipt time, one outstanding request per agent, readiness/warmup, paired process barriers and recovery holds implemented. Local real-process tests and SDK integration pass. GPU cancellation and Docker barriers need real-host rehearsal. |
 
 ## Implemented practice contract
@@ -111,8 +111,9 @@ license and binary were retained; no security setting was disabled to run it.
 ## Remaining event release work
 
 1. Publish the approved model list and exact checkpoint/tokenizer commits,
-   INT4 format/runtime, compute/cache/adapter dtypes, tensor schemas and adapter
-   byte cap. Validate rank-32 adapters and two resident bases on the actual A40.
+   GGUF hashes/runtime, compute/cache/adapter dtypes, original adapter checkpoint
+   revisions, tensor schemas and byte cap. Validate conversion and four independent
+   largest adapted workers at full context on the rented GPU profile.
 2. Approve main/Armageddon clocks, inference/context limits, CPU/RAM/process/log
    budgets, concurrency, cutoff, replacement/repair policy, withdrawals, placement
    ties, appeals, privacy and retention. SDK development defaults remain provisional.

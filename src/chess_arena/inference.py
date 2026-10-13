@@ -1,8 +1,8 @@
-"""Entry-bound inference, team-fair admission and auditable move decoding.
+"""Entry-bound inference, admission and auditable move decoding.
 
-Concurrent compatible requests are delivered to vLLM's continuous batcher. Different
-base groups have separate serving endpoints. No participant model selector reaches
-the backend. Mock, Ollama and llama.cpp are development backends only.
+Dedicated deployment routes by attempt and entry through the private RunPod manager.
+Static mock, Ollama, llama.cpp and vLLM workers remain development fixtures. No
+participant model selector reaches the backend.
 """
 
 import asyncio
@@ -301,6 +301,11 @@ class Gateway:
             trust_env=False,
             limits=httpx.Limits(max_keepalive_connections=0),
         )
+        self.remote = None
+        if arena.settings.remote_inference:
+            from .remote import RemoteClient
+
+            self.remote = RemoteClient(arena.settings)
 
     async def start(self):
         self.dispatcher = asyncio.create_task(self.dispatch())
@@ -314,6 +319,16 @@ class Gateway:
         if self.dispatcher:
             await self.dispatcher
         await self.client.aclose()
+        if self.remote:
+            await self.remote.close()
+
+    async def prepare_game(self, record, entries):
+        if self.remote:
+            return await self.remote.prepare(record, entries)
+
+    async def release_game(self, game_id):
+        if self.remote:
+            await self.remote.release(game_id)
 
     async def warm(self, entry):
         # Warm-up is infrastructure preparation, outside the player's clock.
@@ -321,11 +336,30 @@ class Gateway:
         async with asyncio.timeout(self.arena.settings.startup_seconds):
             await self._warm(entry)
 
+    async def warm_for_game(self, entry, game_id):
+        if not self.remote:
+            return await self.warm(entry)
+        async with asyncio.timeout(self.arena.settings.startup_seconds):
+            await self._warm_remote(entry, game_id)
+
+    async def _warm_remote(self, entry, game_id):
+        await self.remote.call(game_id, entry["id"], uid("warm"), "/v1/chat/completions", {
+            "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 1,
+            "temperature": 0, "stream": False, "cache_prompt": False,
+            **llama_reasoning_controls(),
+        })
+
     async def _warm(self, entry):
         model = self.arena.settings.models[entry["model_id"]]
         if entry["model"] != model.model_dump():
             raise ValueError("Frozen model registry differs from running registry")
         if model.backend == "mock":
+            return
+        if self.remote:
+            games = [gid for gid, pair in self.remote.games.items() if entry["id"] in pair["workers"]]
+            if len(games) != 1:
+                raise ValueError("Warm-up requires exactly one dedicated entry worker")
+            await self._warm_remote(entry, games[0])
             return
         routing = await self.routing(model, entry.get("adapter"))
         response = await self.client.post(
@@ -474,7 +508,7 @@ class Gateway:
                     skipped = 0
                     continue
                 model_id = trace["model_id"]
-                limit = self.arena.settings.models[model_id].max_sequences
+                limit = None if self.remote else self.arena.settings.models[model_id].max_sequences
                 if limit and sum(mid == model_id for mid in self.active_models.values()) >= limit:
                     self.queues[team] = queue
                     skipped += 1
@@ -558,7 +592,8 @@ class Gateway:
             # No base-model fallback on adapter/backend failure. No upstream error body is leaked.
             with self.arena.store.transaction() as tx:
                 current = tx.get("inference", request_id)
-                if current["status"] != "cancelled":
+                service_failure = current["status"] != "cancelled"
+                if service_failure:
                     current.update(
                         status="failed",
                         reason=type(exc).__name__,
@@ -574,7 +609,7 @@ class Gateway:
                         {"request": request_id, "reason": type(exc).__name__},
                     )
                 tx.put("inference", request_id, current)
-            if not isinstance(exc, PromptLimitError) and self.on_service_failure:
+            if service_failure and not isinstance(exc, PromptLimitError) and self.on_service_failure:
                 self.on_service_failure(trace["game"])
         finally:
             self.release_outstanding(trace)
@@ -635,26 +670,22 @@ class Gateway:
                 },
                 "stop",
             )
-        routing = await self.routing(model, trace["adapter"])
+        routing = {"model": model.served_name} if self.remote else await self.routing(model, trace["adapter"])
+
+        async def backend_post(path, body):
+            if self.remote:
+                return await self.remote.call(trace["game"], trace["entry"], trace["id"], path, body)
+            response = await self.client.post(model.url.rstrip("/") + path, json=body)
+            response.raise_for_status()
+            return response.json()
+
         if model.backend == "vllm":
-            tokens = await self.client.post(
-                model.url.rstrip("/") + "/tokenize",
-                json={**routing, "messages": messages, **tool_controls, "add_generation_prompt": True},
-            )
-            tokens.raise_for_status()
-            prompt_count = tokens.json()["count"]
+            tokens = await backend_post("/tokenize", {**routing, "messages": messages, **tool_controls, "add_generation_prompt": True})
+            prompt_count = tokens["count"]
         elif model.backend == "llamacpp":
-            template = await self.client.post(
-                model.url.rstrip("/") + "/apply-template",
-                json={"messages": messages, **tool_controls, **trace["generation_constraints"], **reasoning},
-            )
-            template.raise_for_status()
-            tokens = await self.client.post(
-                model.url.rstrip("/") + "/tokenize",
-                json={"content": template.json()["prompt"], "parse_special": True},
-            )
-            tokens.raise_for_status()
-            prompt_count = len(tokens.json()["tokens"])
+            template = await backend_post("/apply-template", {"messages": messages, **tool_controls, **trace["generation_constraints"], **reasoning})
+            tokens = await backend_post("/tokenize", {"content": template["prompt"], "parse_special": True})
+            prompt_count = len(tokens["tokens"])
         else:
             # Conservative byte bound for local development; official serving uses tokenizer counts.
             prompt_count = len(json.dumps({"messages": messages, **tool_controls}).encode())
@@ -684,9 +715,7 @@ class Gateway:
         if model.backend == "ollama":
             # Explicitly disable local thinking for the compact move-only development harness.
             body["think"] = False
-        response = await self.client.post(model.url.rstrip("/") + "/v1/chat/completions", json=body)
-        response.raise_for_status()
-        data = response.json()
+        data = await backend_post("/v1/chat/completions", body)
         choice = data["choices"][0]
         usage = data["usage"]
         if not all(k in usage for k in ("prompt_tokens", "completion_tokens")):
@@ -728,14 +757,27 @@ class Gateway:
                     self.wake.set()
         else:
             self.release_outstanding(trace)
+        if self.remote and pending:
+            try:
+                await self.remote.cancel(trace["game"], request_id)
+            except Exception:
+                if self.on_service_failure:
+                    self.on_service_failure(trace["game"])
+                raise
         self.wake.set()
 
     async def cancel_game(self, game_id, reason):
         # Restart recovery closes persisted work before a new gateway starts.
         # During this gateway's lifetime, outstanding owns all pending requests.
         ids = [rid for (gid, _), rid in self.outstanding.items() if gid == game_id]
+        failures = []
         for request_id in ids:
-            await self.cancel(request_id, reason)
+            try:
+                await self.cancel(request_id, reason)
+            except Exception as exc:
+                failures.append(exc)
+        if failures:
+            raise failures[0]
 
     async def cancel_closed_games(self, reason):
         pending_games = {gid for gid, _ in self.outstanding}

@@ -39,7 +39,7 @@ Start that worker:
   --alias horizon-dev --jinja --reasoning auto --temp 0.2 --no-webui
 ```
 
-Four slots share the total context allocation, so this development registry sets a **1,024-token per-request context**. There is no organizer-imposed prompt, output or reasoning token ceiling; participants choose their own budgets or leave them uncapped within the serving context and game clock. Prompt accounting uses the server's template and tokenizer. `config/horizon-development.json` records the local GGUF hash and runtime version; update these if either artifact changes. This GGUF path does not qualify as the official shared-LoRA runtime.
+Four slots share the total context allocation, so this development registry sets a **1,024-token per-request context**. There is no organizer-imposed prompt, output or reasoning token ceiling; participants choose their own budgets or leave them uncapped within the serving context and game clock. Prompt accounting uses the server's template and tokenizer. `config/horizon-development.json` records the local GGUF hash and runtime version; update these if either artifact changes. This static local GGUF path does not qualify as the official dedicated remote runtime.
 
 The gateway disables thinking by default for llama.cpp, including warm-up. Participants can set `reasoning_effort` to `none`, `low`, `medium`, or `high` on an inference request to adjust thinking per turn; omission or `null` selects `none`. Start the worker with `--reasoning auto` so requests can enable thinking. The gateway applies the same thinking settings to prompt token accounting and generation. This control is supported only by the llama.cpp development backend; other backends reject explicit effort values at admission. Thinking consumes the request's existing output-token allowance and the player's clock, so a small budget can expire before a final answer appears.
 
@@ -96,18 +96,27 @@ access are restricted to development mode.
 .venv/bin/ruff check src tests scripts
 ```
 
-Current validation: 145 automated tests pass. Game fixtures cover history-sensitive draws, mate precedence, strict clock boundaries, increments, duplicate and stale actions, promotions, castling and en passant. Bracket fixtures cover 2–65 entrants, byes, duplicate worker completion, conditional final replay with swapped colors, and joint placements. Integration checks run actual local harness processes, prove they stop during suspension, and test recovery, credential boundaries and inference evidence. Horizon regressions cover reasoning-tag cleanup, per-request thinking controls, matching prompt accounting, and truncated reasoning without a fallback selection. GGUF regressions cover source-bound adapter slots, fail-closed routing and per-model admission limits.
+The automated suite covers the arena and dedicated inference lifecycle. Game fixtures cover history-sensitive draws, mate precedence, strict clock boundaries, increments, duplicate and stale actions, promotions, castling and en passant. Bracket fixtures cover 2–65 entrants, byes, duplicate worker completion, conditional final replay with swapped colors, and joint placements. Integration checks run actual local harness processes, prove they stop during suspension, and test recovery, credential boundaries and inference evidence. Horizon regressions cover reasoning-tag cleanup, per-request thinking controls, matching prompt accounting, and truncated reasoning without a fallback selection. GGUF regressions cover source-bound adapter slots, fail-closed routing and per-model admission limits.
 
 The supplied Horizon model completed a two-entry bracket with **four games, 24 accepted moves and zero invalid moves**. All accepted moves matched authenticated Horizon outputs. A separate real-model lifecycle rehearsal passed handshake, inference, correction, off-turn pondering, cancellation, paired suspension/resume and cooperative shutdown. Reports are retained locally in `reports/horizon-smoke.json` and `reports/horizon-tournament.json`.
 
 The updated upstream runtime completed an actual `ChessEngine` two-entry fixture with **five games, 30 accepted moves, 45 inference requests and zero invalid moves or failed requests**, including the Armageddon final replay. The replay preserved the deciding game type/time control and swapped its colors. Evidence is retained in `reports/upstream-k2-smoke.json` and `reports/upstream-k2-harness-rehearsal.json`. This six-ply local Metal fixture does not establish A100 capacity or adapter compatibility.
 
-Docker execution, remote builds, PostgreSQL integration and INT4/rank-32 LoRA serving on an A40 require deployment rehearsals. Automated tests verify their command and transaction boundaries; they do not establish those hardware/runtime guarantees. No other model download is needed for the current local tests.
+Docker execution, isolated builds, PostgreSQL integration, dedicated RunPod capacity and PEFT-to-GGUF LoRA serving require deployment rehearsals. Automated tests verify their command and transaction boundaries; they do not establish those hardware/runtime guarantees. No other model download is needed for the current local tests.
 
 ## Organizer operations
 
 See [the operations runbook](docs/operations.md) for intake, separate builds, adapter workers, validation, recovery, backups and the release checklist. [Architecture and development policy](docs/architecture.md) records the implemented defaults and ownership boundaries.
 
-The new A100 plan and repeatable scripts live in [deploy/runpod](deploy/runpod/README.md): rehearse on one A100 SXM, then use one Pod with four A100 SXMs. The approved four GGUFs are pinned and hashed on download; each base has a separate worker endpoint. These scripts do not rent hardware or grant official eligibility. A local example-harness smoke completed 14 games and 168 mock inference requests with the strict reset rule; all-four real-model, adapter and container-isolation rehearsals remain outstanding.
+Chess deployment now splits local Docker execution from dedicated RunPod
+inference. [RunPod setup](deploy/runpod/README.md) downloads the four existing
+approved GGUFs and starts a native worker manager; [Linux organizer setup](deploy/local/README.md)
+provisions an isolated builder VM, prepares CSV submissions and runs the arena.
+Each player receives a fresh llama.cpp process per game attempt, including
+same-model opponents, Armageddon and replays. LoRAs are captured/converted locally,
+uploaded once and cached on RunPod. Default capacity is two matches/four workers;
+higher concurrency requires a measured GPU profile. The participant Unix-socket
+API and normal clock accounting remain unchanged. Real dedicated GPU capacity,
+adapter compatibility and Linux Docker rehearsals remain release requirements.
 
 `.venv`, databases, captured artifacts, credentials and private reports are ignored by Git. The implementation is on `codex/chess-arena`; no participant SDK is included.

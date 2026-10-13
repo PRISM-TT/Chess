@@ -71,6 +71,13 @@ def main():
         "load-image", help="Load the captured builder image onto this evaluation host"
     )
     load.add_argument("submission")
+    prepare = commands.add_parser("prepare", help="Capture, build and validate CSV entries without starting a tournament")
+    prepare.add_argument("--csv", required=True)
+    prepare.add_argument("--builder-url", required=True)
+    prepare.add_argument("--runtime-source")
+    prepare.add_argument("--base-configs")
+    prepare.add_argument("--provenance-reviewed-by")
+    prepare.add_argument("--report", required=True)
     validate = commands.add_parser(
         "record-validation", help="Record a trusted organizer validation report"
     )
@@ -205,7 +212,18 @@ def main():
     else:
         arena = Arena(settings, Store(settings.database_url))
         intake = Intake(arena)
-        if args.command == "capture":
+        if args.command == "prepare":
+            from .preparation import prepare_submissions, write_report
+
+            try:
+                result = asyncio.run(prepare_submissions(arena, args.csv, args.builder_url,
+                                    args.runtime_source, args.base_configs, args.provenance_reviewed_by))
+                write_report(args.report, result)
+            finally:
+                arena.store.close()
+            print(json.dumps({"ready": result["ready"], "failed": result["failed"], "report": args.report}))
+            sys.exit(bool(result["failed"]))
+        elif args.command == "capture":
             result = intake.capture(
                 args.team, args.repository, args.commit, json.loads(Path(args.manifest).read_text())
             )

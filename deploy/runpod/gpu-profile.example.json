@@ -1,0 +1,11 @@
+{
+  "max_concurrent_matches": 2,
+  "gpus": [{"device": "0", "usable_mib": 40000}],
+  "reservations": {
+    "horizon": {"base_mib": 6000, "adapted_mib": 7000},
+    "qwen": {"base_mib": 6000, "adapted_mib": 7000},
+    "nemotron": {"base_mib": 6000, "adapted_mib": 7000},
+    "gemma": {"base_mib": 6000, "adapted_mib": 7000}
+  },
+  "rehearsed": false
+}

@@ -7,11 +7,11 @@ The organizer owns the board, accepted history, clocks, outcomes, bracket and mo
 | Rules and clocks | `game.py`: pinned python-chess, complete accepted history, monotonic receipt times |
 | Bracket | `bracket.py`: persisted DAG, seeded entrant order and main-game colour balancing |
 | State and audit | `store.py`, `service.py`: atomic transitions, worker leases and attempt generations |
-| Shared inference | `inference.py`: entry-bound models/adapters, equal-weight team round robin |
+| Inference gateway | `inference.py`, `remote.py`: entry/attempt routing over private SSH transport |
 | Harness execution | `runner.py`: JSONL processes, Docker isolation, paired pause/resume |
 | Intake | `intake.py`: exact commit archive, safe adapter validation, immutable image capture |
 | Validation | `validation.py`: private candidate rehearsal, report bound to artifact/configuration |
-| Model workers | `workers.py`: pinned INT4 vLLM group and registered adapters |
+| Dedicated GPU workers | `runpod_manager.py`: leased native llama.cpp pairs, memory reservations and startup-bound adapters |
 | Console/API | `api.py`, `static/`: operator management, scoped team reports and replays |
 
 No implementation code was copied from `llm_chess` or UNO. The spec's old documentation-only instructions were treated as source context; the user's request authorizes this implementation and supersedes its participant/practice scope.
@@ -67,9 +67,31 @@ Each bracket match has one advancing winner. A main draw starts Armageddon; a dr
 
 ## Isolation, persistence and limits
 
-Containers run without network, GPU devices, host credentials or a Docker socket. A read-only mount exposes an inference-only Unix HTTP socket. Authentication independently scopes that endpoint to one entry and attempt. Containers use a read-only root, non-root UID, capability removal, no privilege escalation, bounded resources, private IPC and a bounded tmpfs. Source capture and builds belong on a separate host. Runtime image IDs, source and adapter hashes are frozen in entries.
+Containers run without network, GPU devices, host credentials or a Docker socket. A read-only mount exposes an inference-only Unix HTTP socket. Authentication independently scopes that endpoint to one entry and attempt. Containers use a read-only root, non-root UID, capability removal, no privilege escalation, bounded resources, private IPC and a bounded tmpfs. Source capture runs locally; builds run in an isolated builder VM with no arena credentials or database mounts. Runtime image IDs, source and adapter hashes are frozen in entries.
 
-Separate worker endpoints serve unrelated bases; requests for the same exact base reach that runtime's continuous batcher with the entry's registered adapter alias. No participant-supplied model selector reaches a worker. vLLM prefix caching is disabled. Model and tokenizer revisions, runtime, quantization, compute/cache/adapter precision and measured GPU memory shares must be fixed before approval. The vLLM launcher allocates rank-32 capacity; actual rank-1-through-32 adapter compatibility must be demonstrated, not inferred.
+Official chess uses separate llama.cpp processes per player, including opponents
+using identical bases. The same GGUF file may be reused on disk, but GPU weights,
+context and adapter state belong to each worker. No cross-team inference batching
+or adapter switching occurs. The local gateway retains one outstanding request
+per player and its global request limit; model-ID admission limits are replaced by
+per-player workers. Participants continue using the authenticated local Unix
+socket and cannot access manager credentials or private worker ports.
+
+RunPod allocates both workers before harness startup and game clocks. Capacity
+profiles reserve measured per-model memory on configured GPU devices, default to
+two matches and must fit four largest adapted workers. Full SSH forwards only the
+loopback manager endpoint. Requests carry opaque handles bound to attempt and
+entry; model selectors cannot override the frozen base. Normal network latency
+counts as turn time. Adapter conversion occurs locally with pinned original base
+configuration files and the pinned runtime source. Frozen ZIP bundles are uploaded
+once, verified and cached; each worker loads only its entry's adapter at startup.
+
+Suspension freezes local harnesses and clocks, cancels remote generation, verifies
+idle slots and stops both GPU process groups. A temporary tunnel failure leaves
+the local pair suspended; resume first establishes the remote barrier. If remote
+state or a barrier is lost, the attempt is invalidated and held. Leases destroy
+abandoned remote pairs, and a manager restart clears only its own marked orphans.
+Every game attempt, including Armageddon and replay, gets a fresh pair.
 
 PostgreSQL uses an advisory transaction lock for state mutations; result acceptance, loss accounting and downstream match release happen in one transaction. SQLite/WAL serves local development. Records contain frozen policy without database credentials or host artifact-root paths. The store is intentionally simple and serializes organizer mutations; high-volume tuning requires profiling before changes to these invariants.
 
@@ -77,4 +99,7 @@ Operator export includes private traces, PGNs, attempts and audit events. Team e
 
 Withdrawal policy, adapter schedule, participant trace visibility, retention, appeals and practice feedback deadlines still require event approval. Joint placements by losers-bracket round and the swapped-color final replay are now confirmed. There is no withdrawal route, automatic rating or public participant portal in this repository. The release gate also requires a human provenance review and a published privacy policy.
 
-The A100 GGUF preparation is documented in `deploy/runpod/README.md`. The gateway limits active requests independently per model worker while retaining the global sequence cap and team-fair queue. A saturated base does not block admission to a free base. llama.cpp entries use organizer-bound per-request LoRA slot IDs, with explicit empty adapter lists for base-only entries; aliases are not treated as separate llama.cpp models. GGUF workers remain development-only pending conversion, architecture compatibility and GPU rehearsals.
+Deployment is documented in `deploy/runpod/README.md` and `deploy/local/README.md`.
+Official release requires rehearsed dedicated GGUF inference and adapter conversion
+on the actual hardware. Existing mock, local llama.cpp and vLLM fixtures remain
+available for development; static-worker probes do not qualify the remote profile.

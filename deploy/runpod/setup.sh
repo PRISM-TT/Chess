@@ -5,7 +5,7 @@ umask 077
 ARENA_SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 CHESS_ROOT="${CHESS_ROOT:-/workspace/chess}"
 export CHESS_MODEL_DIR="$CHESS_ROOT/models"
-mkdir -p "$CHESS_ROOT" "$CHESS_ROOT/reports" "$CHESS_ROOT/runtime"
+mkdir -p "$CHESS_ROOT" "$CHESS_ROOT/reports" "$CHESS_ROOT/runtime" "$CHESS_ROOT/adapters" "$CHESS_ROOT/manager"
 command -v nvidia-smi >/dev/null
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
 command -v nvcc >/dev/null || { echo 'Use a CUDA development template with nvcc.' >&2; exit 1; }
@@ -47,6 +47,10 @@ build_runtime() {
 }
 build_runtime upstream https://github.com/ggml-org/llama.cpp.git \
     097cf33d9499b1eade67d51e16d7c75427e7b267
-"$CHESS_ROOT/venv/bin/python" "$ARENA_SOURCE/deploy/runpod/serve.py" --write-config
-echo "Setup complete. Run: $CHESS_ROOT/venv/bin/python $ARENA_SOURCE/deploy/runpod/serve.py"
-echo 'Model and arena services bind to loopback. Use an SSH tunnel for the operator console.'
+if [[ ! -f "$CHESS_ROOT/manager-config.json" ]]; then
+    "$CHESS_ROOT/venv/bin/python" "$ARENA_SOURCE/deploy/runpod/serve.py" --write-config \
+        --profile "${CHESS_GPU_PROFILE:-$ARENA_SOURCE/deploy/runpod/gpu-profile.example.json}"
+fi
+echo "Setup complete. Review the GPU profile, then run: $CHESS_ROOT/venv/bin/python $ARENA_SOURCE/deploy/runpod/serve.py --config $CHESS_ROOT/manager-config.json"
+echo 'Set CHESS_RUNPOD_TOKEN first. Only the manager binds to loopback port 18080.'
+echo 'The example GPU profile is unmeasured and cannot qualify an official deployment.'

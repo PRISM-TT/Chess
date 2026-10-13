@@ -1,0 +1,2 @@
+team_id,repository_url,commit_sha
+REPLACE_WITH_TEAM_ID,https://github.com/TEAM/REPO,REPLACE_WITH_EXACT_40_CHARACTER_COMMIT_SHA

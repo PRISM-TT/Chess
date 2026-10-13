@@ -1,7 +1,7 @@
 [project]
 name = "triad-chess-arena"
 version = "0.1.0"
-description = "Triad Tactics: authoritative chess games, double elimination and shared inference"
+description = "Triad Tactics: authoritative chess games, double elimination and dedicated remote inference"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi==0.115.12", "uvicorn==0.34.2", "httpx==0.28.1", "chess==1.11.2",

@@ -128,7 +128,7 @@ class Intake:
         ):
             raise ValueError("Submission cutoff has passed")
 
-    def capture(self, team_id, repository, commit, manifest):
+    def capture(self, team_id, repository, commit, manifest=None):
         self.cutoff()
         if repository.startswith("https://") and urlparse(repository).username:
             raise ValueError(
@@ -136,6 +136,25 @@ class Intake:
             )
         if not re.fullmatch(r"[0-9a-f]{40}", commit):
             raise ValueError("Supply an exact 40-character commit SHA")
+        supplied_manifest = manifest
+        if manifest is None:
+            # The authoritative manifest is read from the exact captured commit below.
+            manifest = {}
+        if supplied_manifest is not None:
+            self.validate_manifest(manifest)
+        submission = {
+            "id": uid("submission"), "team_id": team_id, "repository": repository,
+            "source_commit": commit, "manifest": manifest, "state": "capturing",
+            "created_at": datetime.now(timezone.utc).isoformat(), "diagnostics": [],
+        }
+        with self.arena.store.transaction() as tx:
+            tx.get("team", team_id)
+            tx.put("submission", submission["id"], submission)
+        return self._capture_source(submission, supplied_manifest)
+
+    def validate_manifest(self, manifest):
+        if not isinstance(manifest, dict):
+            raise ValueError("Submission manifest must be an object")
         model_id = manifest.get("model_id")
         if model_id not in self.arena.settings.models:
             raise ValueError("Select an approved model ID")
@@ -149,19 +168,9 @@ class Intake:
             not isinstance(manifest["adapter"], str) or not manifest["adapter"].strip()
         ):
             raise ValueError("Adapter must name a captured directory or be explicitly absent")
-        submission = {
-            "id": uid("submission"),
-            "team_id": team_id,
-            "repository": repository,
-            "source_commit": commit,
-            "manifest": manifest,
-            "state": "capturing",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "diagnostics": [],
-        }
-        with self.arena.store.transaction() as tx:
-            tx.get("team", team_id)
-            tx.put("submission", submission["id"], submission)
+
+    def _capture_source(self, submission, manifest):
+        repository, commit = submission["repository"], submission["source_commit"]
         try:
             with tempfile.TemporaryDirectory(prefix="arena-capture-") as temp:
                 repo_path = Path(repository).expanduser()
@@ -222,6 +231,14 @@ class Intake:
                         except FileExistsError:
                             pass  # An identical concurrent capture won; incomplete captures never publish.
                 source = folder / "source"
+                if manifest is None:
+                    manifest_path = source / "submission.json"
+                    if manifest_path.stat().st_size > 65536:
+                        raise ValueError("Submission manifest exceeds size limit")
+                    manifest = json.loads(manifest_path.read_text())
+                self.validate_manifest(manifest)
+                submission["manifest"] = manifest
+                model_id = manifest["model_id"]
                 if not (source / "Dockerfile").is_file():
                     raise ValueError("Captured source needs a Dockerfile")
                 adapter = None
@@ -401,14 +418,18 @@ class Intake:
             model_id = submission["manifest"]["model_id"]
             adapter = submission["adapter"]
             if adapter:
-                if (
+                if self.arena.settings.remote_inference:
+                    if not adapter.get("remote_artifact"):
+                        raise ValueError("Adapted entry requires a frozen uploaded GGUF artifact")
+                elif (
                     not adapter_served_name
                     or adapter_served_name == self.arena.settings.models[model_id].served_name
                 ):
                     raise ValueError(
                         "Adapted entry requires a distinct organizer-registered serving alias"
                     )
-                adapter = adapter | {"served_name": adapter_served_name}
+                else:
+                    adapter = adapter | {"served_name": adapter_served_name}
             entry = {
                 "id": uid("entry"),
                 "team_id": submission["team_id"],

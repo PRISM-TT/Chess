@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -9,19 +10,34 @@ serve = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(serve)
 
 
-def test_single_gpu_has_two_matches_four_generations_and_all_four_bases(tmp_path):
+def deployment(tmp_path, profile=None):
     manifest = {name: {"path": str(tmp_path / f"{name}.gguf"), "sha256": "a" * 64} for name in serve.MODELS}
-    config = serve.config(tmp_path, manifest, 1)
-    assert config["active_matches"] == 2 and config["active_sequences"] == 4
-    assert set(config["models"]) == set(serve.MODELS)
-    assert all(m["max_sequences"] == 4 for m in config["models"].values())
-    assert config["release_parameters_approved"] is False
+    binary = tmp_path / "runtime/upstream/build/bin/llama-server"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"runtime-fixture")
+    example = Path(__file__).resolve().parents[1] / "deploy/runpod/gpu-profile.example.json"
+    return serve.config(tmp_path, manifest, profile or json.loads(example.read_text()))
 
 
-def test_four_gpu_event_layout_retains_its_separate_capacity(tmp_path):
-    manifest = {name: {"path": str(tmp_path / f"{name}.gguf"), "sha256": "a" * 64} for name in serve.MODELS}
-    config = serve.config(tmp_path, manifest, 4)
-    assert config["active_matches"] == 8 and config["active_sequences"] == 16
+def test_default_dedicated_profile_has_two_matches_and_one_slot_per_worker(tmp_path):
+    manager = deployment(tmp_path)
+    settings = serve.local_config(manager)
+    assert settings.active_matches == 2 and settings.active_sequences == 4
+    assert set(settings.models) == set(serve.MODELS)
+    assert all(m.max_sequences == 1 and not m.llama_adapters for m in settings.models.values())
+    assert settings.remote_inference.profile_digest == manager.profile_digest
+    assert not manager.rehearsed and not settings.release_parameters_approved
+
+
+def test_more_gpus_do_not_automatically_increase_concurrency(tmp_path):
+    manager = deployment(tmp_path)
+    profile = manager.model_dump()
+    profile["gpus"] = [{"device": str(i), "usable_mib": 40000} for i in range(4)]
+    expanded = type(manager).model_validate(profile)
+    assert expanded.max_concurrent_matches == 2
+    profile["max_concurrent_matches"] = 8
+    expanded = type(manager).model_validate(profile)
+    assert serve.local_config(expanded).active_sequences == 16
 
 
 def test_third_ready_match_cannot_start_when_two_are_running_or_preparing(arena):

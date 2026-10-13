@@ -7,6 +7,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -50,6 +51,7 @@ class Model(Strict):
     max_sequences: int | None = Field(default=None, ge=1)
     llama_adapters: dict[str, LlamaAdapter] = Field(default_factory=dict)
     adapter_checkpoint: str | None = None
+    adapter_revision: str | None = None
 
     @field_validator("llama_adapters")
     @classmethod
@@ -58,6 +60,24 @@ class Model(Strict):
         if slots != list(range(len(slots))):
             raise ValueError("llama.cpp adapter slots must be distinct and contiguous from zero")
         return value
+
+
+class RemoteInference(Strict):
+    manager_url: str = "http://127.0.0.1:18080"
+    token_env: str = "CHESS_RUNPOD_TOKEN"
+    profile_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    startup_seconds: float = Field(default=600, gt=0)
+    control_seconds: float = Field(default=10, gt=0)
+    lease_seconds: float = Field(default=30, gt=2)
+
+    @field_validator("manager_url")
+    @classmethod
+    def loopback_only(cls, value):
+        url = urlparse(value)
+        if (url.scheme != "http" or url.hostname != "127.0.0.1" or url.username
+                or url.password or url.query or url.fragment or url.path not in ("", "/")):
+            raise ValueError("Use an HTTP loopback endpoint through the SSH tunnel")
+        return value.rstrip("/")
 
 
 class Settings(Strict):
@@ -104,6 +124,7 @@ class Settings(Strict):
     rehearsal: dict[str, bool] = Field(default_factory=dict)
     recovery_policy: Literal["operator-hold", "replay-game"] = "operator-hold"
     cutoff_utc: str | None = None
+    remote_inference: RemoteInference | None = None
 
     @property
     def digest(self) -> str:
@@ -136,28 +157,43 @@ class Settings(Strict):
             errors.append("Publish the recovery policy")
         if self.database_url.startswith("sqlite"):
             errors.append("Official deployment requires PostgreSQL")
+        if not self.remote_inference:
+            errors.append("Official chess requires dedicated RunPod inference through the local gateway")
         for key, model in self.models.items():
-            if model.backend != "vllm" or model.weight_bits != 4:
+            if self.remote_inference:
+                if model.backend != "llamacpp" or model.quantization != "Q4_K_M" or model.weight_bits != 4:
+                    errors.append(f"{key}: requires the rehearsed dedicated GGUF backend")
+                if not re.fullmatch(r"[0-9a-f]{64}", model.revision):
+                    errors.append(f"{key}: pin the base GGUF SHA-256")
+                if not re.fullmatch(r"[0-9a-f]{40}(?:\+k2-end-tags-v1)?", model.runtime_version or ""):
+                    errors.append(f"{key}: pin llama.cpp runtime and compatibility patch")
+                if not re.fullmatch(r"[0-9a-f]{40}", model.adapter_revision or ""):
+                    errors.append(f"{key}: pin the original adapter checkpoint revision")
+            elif model.backend != "vllm" or model.weight_bits != 4:
                 errors.append(f"{key}: requires a rehearsed INT4 shared-LoRA backend")
             if not model.compatibility_verified or not model.resident_verified:
                 errors.append(f"{key}: model/adapter compatibility and residency are unverified")
-            if not model.runtime_version or not model.gpu_memory_utilization:
+            if not model.runtime_version or not self.remote_inference and not model.gpu_memory_utilization:
                 errors.append(f"{key}: pin runtime version and measured GPU memory reservation")
             if not model.adapter_shapes or "unverified" in (model.compute_dtype, model.cache_dtype):
                 errors.append(f"{key}: tensor schema and compute/cache dtypes are required")
-            if not re.fullmatch(r"[0-9a-f]{40}", model.revision) or not re.fullmatch(
+            if not self.remote_inference and (not re.fullmatch(r"[0-9a-f]{40}", model.revision) or not re.fullmatch(
                 r"[0-9a-f]{40}", model.tokenizer_revision
-            ):
+            )):
                 errors.append(f"{key}: pin checkpoint and tokenizer commit revisions")
-        if sum(m.gpu_memory_utilization or 0 for m in self.models.values()) > 0.9:
+        if self.remote_inference:
+            if not self.remote_inference.profile_digest:
+                errors.append("Pin the rehearsed RunPod GPU profile digest")
+            if self.active_matches < 2 or self.active_sequences < 2 * self.active_matches:
+                errors.append("Dedicated inference requires at least two matches and two sequences per match")
+        elif sum(m.gpu_memory_utilization or 0 for m in self.models.values()) > 0.9:
             errors.append(
                 "Resident model reservations exceed the 90% A40 budget; preserve headroom"
             )
-        for check in (
-            "a40_capacity",
-            "rank32",
-            "two_bases",
-            "shared_base",
+        capacity_checks = ("dedicated_capacity", "four_largest_workers", "adapter_conversion",
+                           "remote_lifecycle", "remote_cancellation", "remote_recovery") if self.remote_inference else (
+            "a40_capacity", "rank32", "two_bases", "shared_base")
+        for check in (*capacity_checks,
             "pondering",
             "cancellation",
             "suspension",

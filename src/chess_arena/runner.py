@@ -16,10 +16,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+import httpx
 import uvicorn
 
 from . import game
 from .inference import inference_capabilities
+from .remote import RemoteLost
 from .store import uid
 
 
@@ -216,7 +218,21 @@ class ActiveGame:
                 self.arena.heartbeat(self.game_id, self.claim["game"]["worker"])
             except ValueError:
                 return
-            await asyncio.sleep(self.arena.settings.lease_seconds / 3)
+            if self.gateway.remote:
+                try:
+                    await self.gateway.remote.renew(self.game_id)
+                except RemoteLost:
+                    self.arena.invalidate(self.game_id, "remote_worker_lost")
+                    return
+                except httpx.HTTPError:
+                    if self.arena.get_game(self.game_id)["status"] == "running":
+                        # Local clocks/harnesses stop immediately. Remote workers stop at lease expiry
+                        # if the tunnel cannot carry the cancellation/suspension barrier.
+                        with contextlib.suppress(Exception):
+                            await self.pause("runpod_connection_failure")
+            lease = min(self.arena.settings.lease_seconds,
+                        self.arena.settings.remote_inference.lease_seconds) if self.gateway.remote else self.arena.settings.lease_seconds
+            await asyncio.sleep(lease / 3)
 
     def has_timely_action(self):
         record = self.arena.get_game(self.game_id)
@@ -296,7 +312,18 @@ class ActiveGame:
                         {"reason": reason, "barrier": record["barrier"]},
                         "operator",
                     )
-                await self.gateway.cancel_game(self.game_id, "organizer_suspension")
+                try:
+                    await self.gateway.cancel_game(self.game_id, "organizer_suspension")
+                except httpx.TransportError:
+                    if self.gateway.remote:
+                        return
+                    raise
+                if self.gateway.remote:
+                    try:
+                        await self.gateway.remote.suspend(self.game_id)
+                    except httpx.TransportError:
+                        # Preserve the suspended local pair until reconnection establishes the barrier.
+                        return
                 for session in self.sessions.values():
                     await session.send(
                         {"type": "suspend", "reason": reason, "barrier": record["barrier"]}
@@ -312,8 +339,16 @@ class ActiveGame:
             record = self.arena.get_game(self.game_id)
             if record["status"] != "suspended":
                 raise ValueError("Game is not suspended")
+            if self.gateway.remote:
+                try:
+                    # Reconnection must establish the remote barrier before resuming either side.
+                    await self.gateway.remote.suspend(self.game_id)
+                    await self.gateway.remote.resume(self.game_id)
+                except RemoteLost:
+                    self.arena.invalidate(self.game_id, "remote_worker_lost")
+                    raise
             for session in self.sessions.values():
-                await self.gateway.warm(session.entry)
+                await self.gateway.warm_for_game(session.entry, self.game_id)
                 if session.process.returncode is not None:
                     raise RuntimeError("Harness state was lost")
             try:
@@ -336,8 +371,9 @@ class ActiveGame:
         settings = self.arena.settings
         self.lease_task = asyncio.create_task(self.renew_lease())
         try:
+            await self.gateway.prepare_game(self.claim["game"], [s.entry for s in self.sessions.values()])
             for entry, session in self.sessions.items():
-                await self.gateway.warm(session.entry)
+                await self.gateway.warm_for_game(session.entry, self.game_id)
                 if session.entry["harness"] == "docker":
                     with self.arena.store.transaction() as tx:
                         record = tx.get("game", self.game_id)
@@ -447,12 +483,15 @@ class ActiveGame:
         finally:
             self.lease_task.cancel()
             await asyncio.gather(self.lease_task, return_exceptions=True)
-            await self.gateway.cancel_game(self.game_id, "runner_closed")
+            with contextlib.suppress(Exception):
+                await self.gateway.cancel_game(self.game_id, "runner_closed")
             for task in self.reader_tasks:
                 task.cancel()
             await asyncio.gather(*self.reader_tasks, return_exceptions=True)
             for session in self.sessions.values():
                 await session.close()
+            with contextlib.suppress(Exception):
+                await self.gateway.release_game(self.game_id)
             with self.arena.store.transaction() as tx:
                 record = tx.get("game", self.game_id)
                 record["harness_diagnostics"] = {

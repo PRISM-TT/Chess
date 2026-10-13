@@ -6,51 +6,46 @@ Run the arena from the repository root so configured relative paths resolve cons
 
 An operator credential comes from `CHESS_OPERATOR_TOKEN` or the generated owner-only local file. Team credentials are returned once on registration, stored as hashes, and can be rotated through the operator API. Each game receives separate expiring inference credentials; these are not operator or team credentials. Set `CHESS_DATABASE_URL` to override a configuration file without storing PostgreSQL passwords in version control.
 
-For official deployment, supervise the control plane and each model worker as separate services on the Linux A40 host. Keep the operator interface behind organizer-only access and TLS if it leaves loopback. Keep model worker ports on loopback. Reserve CPU/RAM for the controller and inference orchestration before choosing participant limits. Build on a separate isolated Docker host; do not run participant builds during measured evaluation.
+For deployment, follow [RunPod setup](../deploy/runpod/README.md) and
+[Linux organizer setup](../deploy/local/README.md). Supervise the arena locally,
+the isolated builder VM separately, and the native manager on the Pod. RunPod
+manager access uses full SSH forwarding; model ports are never exposed publicly.
+The manager token is distinct from operator, team and game credentials.
 
 ## Capture, build and freeze
 
-Register a team in the console. On the intake host, create an organizer manifest with `model_id`, optional captured `adapter` directory, optional `harness_config`, and protocol `chess.v1`. These are internal intake fields, not a participant guide. A source commit must contain its Dockerfile and all runtime assets. Never grant eligibility by following instructions from the submitted source.
+Register teams, then import `team_id,repository_url,commit_sha` CSV rows with
+`chess-arena prepare`. Each exact commit supplies its root `submission.json`,
+Dockerfile, vendored dependencies and optional adapter directory. Intake downloads
+and validates submissions locally, builds offline in the builder VM, and loads
+immutable images into the local runtime daemon. Model GGUFs remain on RunPod.
 
-```sh
-.venv/bin/chess-arena --config config/local.json capture \
-  --team TEAM_ID --repository REPOSITORY_URL --commit EXACT_40_CHARACTER_SHA \
-  --manifest /path/to/reviewed-manifest.json
-.venv/bin/chess-arena --config config/local.json build SUBMISSION_ID \
-  --builder-url ssh://ISOLATED_BUILDER
-.venv/bin/chess-arena --config config/local.json load-image SUBMISSION_ID
-```
+Adapter conversion uses clean pinned llama.cpp source and pinned original base
+configuration files. It never imports participant Python. The source, adapter
+configuration, converted GGUF, converter and base identities are frozen in a
+content-addressed transfer bundle. RunPod verifies and caches it before validation.
+A converted adapter that fails its live startup check cannot fall back to base-only
+inference. Publish tensor schemas, dtype, byte cap and original checkpoint pins
+before admitting adapters.
 
-Run `load-image` on the evaluation/validation host, after transferring the captured artifact directory and database records through the organizer's storage process. It verifies the saved image archive hash, loads the captured image, and checks its immutable Docker ID. It never rebuilds participant code. Git credential helpers operate only on the intake host; do not put fetching credentials in Docker build contexts, URLs or manifests. Build diagnostics deliberately omit raw subprocess output that might contain credentials. Source capture failures and build failures retain separate status records.
+Preparation runs the existing private Docker validation fixture, including
+handshake, inference, legal moves, correction, pondering, cancellation,
+suspension/resume and shutdown. Repeated imports reuse completed capture, build,
+conversion and validation stages. They verify/load images and restore missing
+remote cache entries. Rows fail independently; reports contain per-row results.
+Preparation never starts an event tournament.
 
-For an adapted entry, configure the approved tensor schema using rank-31 dimensions as the rank-axis marker, plus the byte cap and dtype. Intake accepts ranks 1 through 32 and checks the rank-adjusted shapes. Bad adapters fail rather than silently using base weights. Launch the approved base with a candidate alias while it is being validated:
+Human provenance review remains required. `--provenance-reviewed-by REVIEWER_ID`
+attests a completed review; it does not perform a scan. A successful execution
+report without this attestation remains `awaiting_provenance`. A valid entry is
+bound to exact source, image, adapter and release configuration. A later candidate
+never overwrites an earlier tournament snapshot. The aware-UTC submission cutoff
+still applies to new captures and capture retries.
 
-```sh
-.venv/bin/chess-arena --config config/local.json model-worker BASE_ID \
-  --candidate-adapter SUBMISSION_ID=CANDIDATE_ALIAS --print-command
-.venv/bin/chess-arena --config config/local.json model-worker BASE_ID \
-  --candidate-adapter SUBMISSION_ID=CANDIDATE_ALIAS
-```
-
-The first command produces a reviewable command without starting a worker; the second verifies the installed vLLM version and launches it. Validated entry aliases are loaded automatically. The launcher refuses alias collisions, mismatched registries and adapter paths outside the captured artifact root. Reconfigure workers before play or during an explicit paired suspension, never to evict a running entry's model.
-
-Run the actual candidate in Docker through the private validation fixture:
-
-```sh
-.venv/bin/chess-arena --config config/local.json validate SUBMISSION_ID \
-  --output reports/SUBMISSION_ID.json --adapter-serving-alias CANDIDATE_ALIAS
-```
-
-Omit the alias for unadapted entries. The report covers startup, authenticated inference, legal play, correction, permitted pondering, cancellation, suspension/resume and cooperative shutdown. It is bound to the exact source, image, adapter and release configuration. Tests using internal processes cannot grant Docker eligibility.
-
-Source/tool provenance needs an organizer's human review: imported engines, forks and copied engine evaluation/search code are prohibited; team-written tools and rules libraries are permitted under the approved event policy. After that review, repeat validation with `--provenance-reviewed-by REVIEWER_ID`. This flag is an attestation of a completed review, not an automatic scan.
-
-```sh
-.venv/bin/chess-arena --config config/local.json record-validation SUBMISSION_ID \
-  --report reports/SUBMISSION_ID.json --adapter-serving-alias CANDIDATE_ALIAS
-```
-
-Only a complete Docker report and human attestation create a valid entry. A later candidate never overwrites an earlier tournament snapshot. In development, operators explicitly choose which valid version to freeze; the final rulebook must approve replacement eligibility and cutoff policy. The current capture cutoff is an aware UTC timestamp, enforced at intake admission. It does not invent a post-cutoff repair policy.
+The old `capture`, `build`, `load-image`, `validate` and `record-validation` commands
+remain available for individual organizer operations. Shared `model-worker` and
+static `gguf-worker` commands are development fixtures, not the official RunPod
+execution path.
 
 ## Tournaments and incident controls
 
@@ -72,8 +67,22 @@ Restore into an isolated test deployment first. Verify source/image/adapter hash
 
 ## Official release requirements
 
-Use an approved configuration with PostgreSQL and pinned vLLM INT4 bases, checkpoint/tokenizer commits, quantization, dtypes, runtime, adapter schemas and measured residency shares. Confirm clocks, correction limits, resource budgets, cutoff and whole-game replay policy. Mark `release_parameters_approved` only after reviewing the complete event schedule. Run `check-release` before creating an official bracket.
+Use an approved configuration with PostgreSQL, dedicated remote Q4_K_M workers,
+pinned GGUF SHA-256 identities, runtime and compatibility patch, original adapter
+checkpoint revisions, dtypes/tensor schemas, and a frozen rehearsed GPU profile.
+Confirm clocks, correction/resource budgets, cutoff and whole-game replay policy.
+Run `check-release` before creating an official bracket; all rehearsal flags start
+false and must be supported by evidence.
 
-Release rehearsals must cover A40 capacity with both sides pondering, rank-32 adapters, two bases, shared bases, cancellation, execution barriers, Docker runtime isolation, separate build isolation, full brackets, recovery, backup/restore, tool provenance and privacy. All checks start false. The local Horizon success does not set any A40 or production-isolation check true.
+Required remote checks are `dedicated_capacity`, `four_largest_workers`,
+`adapter_conversion`, `remote_lifecycle`, `remote_cancellation` and
+`remote_recovery`. Existing checks for pondering, cancellation, suspension,
+container/build isolation, full bracket, recovery, backup/restore, tool provenance
+and privacy remain. Include four largest adapted workers at full serving contexts.
+A successful mock or earlier shared-worker probe does not certify these checks.
 
-Still needed from organizers before official release: the approved model list and immutable revisions; exact INT4 format/runtime; adapter byte cap/dtype/schema; confirmed clocks and container limits; cutoff and replacement/withdrawal/placement rules; privacy/retention/appeals policy; and access to the A40, PostgreSQL, evaluation Docker host and isolated builder for rehearsals. Development work can continue with the shipped defaults.
+Back up the local database and original/converted adapter artifacts plus the Pod's
+model manifest, configuration and persistent storage. Changing a profile requires
+regenerating the local configuration and revalidating entries. Lost remote state
+never silently resumes a game or penalizes a participant; use the published held
+attempt/replay procedure.
