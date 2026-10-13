@@ -18,17 +18,19 @@ def settings():
     })
 
 
-def fake_gateway(monkeypatch, *, failed_adapter=False, wrong_worker=False):
+def fake_gateway(monkeypatch, *, failed_adapter=False, wrong_worker=False, build_info="b1-fffffff"):
     calls = []
 
     class Gateway:
         def __init__(self, arena):
             def handler(request):
                 name = request.url.host
-                return httpx.Response(200, json={"model_path": f"/{name}.gguf", "model_alias": "wrong" if wrong_worker else name, "build_info": "b1-fffffff"})
+                return httpx.Response(200, json={"model_path": f"/{name}.gguf", "model_alias": "wrong" if wrong_worker else name, "build_info": build_info})
             self.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
         async def generate(self, trace):
+            assert trace["generation_constraints"] == {"grammar": 'root ::= "0"'}
+            assert trace["effective_reasoning_budget_tokens"] == 0
             calls.append((trace["model_id"], trace["adapter"]))
             if failed_adapter and trace["adapter"]:
                 raise ValueError("Wrong loaded adapter slot")
@@ -74,3 +76,18 @@ async def test_adapter_failure_does_not_certify_base_fallback(monkeypatch):
     result = await preflight.check(registry, "/runtime")
     assert not result["adapter_serving_ready"]
     assert result["models"]["horizon"]["error"]["reason"] == "Wrong loaded adapter slot"
+
+
+async def test_patched_runtime_identity_is_accepted_without_dropping_revision_check(monkeypatch):
+    fake_gateway(monkeypatch)
+    registry = settings()
+    for model in registry.models.values():
+        model.runtime_version += "+k2-end-tags-v1"
+    assert (await preflight.check(registry, "/runtime"))["base_serving_ready"]
+
+
+async def test_native_git_abbreviation_length_can_vary(monkeypatch):
+    fake_gateway(monkeypatch, build_info="b1-ffffffff")
+    assert (await preflight.check(settings(), "/runtime"))["base_serving_ready"]
+    fake_gateway(monkeypatch, build_info="b1-unknown")
+    assert not (await preflight.check(settings(), "/runtime"))["base_serving_ready"]

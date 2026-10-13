@@ -1,5 +1,6 @@
 import json
 
+import chess
 import httpx
 import pytest
 from conftest import competition
@@ -127,6 +128,17 @@ async def test_exact_prompt_limits_and_registered_adapter_routing(arena, backend
         trace = await terminal(gateway, token, rid)
         assert trace["status"] == "completed" and trace["selected_move"] == "e2e4"
         completion = next(body for path, body in calls if path == "/v1/chat/completions")
+        if backend == "llamacpp":
+            assert '"\\\"e2e4\\\""' in completion["grammar"]
+            assert "response_format" not in completion
+        else:
+            schema = completion["response_format"]["json_schema"]
+            assert schema["strict"] is True
+            assert schema["schema"] == trace["output_schema"]
+        assert trace["output_schema"]["type"] == "string"
+        assert set(trace["output_schema"]["enum"]) == {
+            move.uci() for move in chess.Board(trace["target_fen"]).legal_moves
+        }
         assert completion["model"] == ("base" if backend == "llamacpp" else "registered-rank31")
         if backend == "llamacpp":
             assert completion["lora"] == [{"id": 0, "scale": 1.0}]
@@ -137,7 +149,7 @@ async def test_exact_prompt_limits_and_registered_adapter_routing(arena, backend
         )
         assert trace["usage"]["prompt_tokens"] == 12
         calls.clear()
-        prompt_count[0] = arena.settings.prompt_tokens + 1
+        prompt_count[0] = arena.settings.models["dev-mock"].context_tokens
         rid = gateway.submit(token, request(record))
         trace = await terminal(gateway, token, rid)
         assert trace["status"] == "failed" and trace["failure_kind"] == "invalid_input"
@@ -213,7 +225,10 @@ async def test_horizon_reasoning_controls_tokenization_and_move_evidence(
                 messages=[{"role": "user", "content": "0=e2e4. Output 0."}],
                 max_tokens=128,
                 decoding="candidate_index",
-                candidates=["e2e4"],
+                response_format={"type": "json_schema", "json_schema": {
+                    "name": "move", "strict": True, "schema": {"type": "integer", "enum": [0, 1]},
+                }},
+                candidates=["e2e4", "d2d4"],
                 reasoning_effort=effort,
             ),
         )
@@ -229,9 +244,20 @@ async def test_horizon_reasoning_controls_tokenization_and_move_evidence(
         assert completion["lora"] == []
         assert completion["cache_prompt"] is False
         expected_effort = effort or "none"
+        if expected_effort == "none":
+            assert completion["grammar"] == 'root ::= "0" | "1"'
+            assert template["grammar"] == completion["grammar"]
+        else:
+            assert completion["response_format"]["json_schema"]["schema"] == {
+                "type": "integer", "enum": [0, 1]
+            }
+            assert template["response_format"] == completion["response_format"]
         for body in (template, completion):
             assert body["reasoning_effort"] == expected_effort
             assert body["chat_template_kwargs"] == {"enable_thinking": expected_effort != "none"}
+            assert body["reasoning_format"] == "auto"
+            assert body["reasoning_budget_tokens"] == -1
+        assert trace["effective_reasoning_budget_tokens"] == (-1 if expected_effort != "none" else 0)
         if selected_move is None:
             assert not arena.get_game(record["id"])["moves"]
             return
@@ -248,6 +274,64 @@ async def test_horizon_reasoning_controls_tokenization_and_move_evidence(
                 "evidence": {"request_id": rid},
             },
         )["accepted"]
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.parametrize("backend", ["llamacpp", "vllm", "ollama"])
+@pytest.mark.parametrize("mode", ["uci", "candidate_index"])
+async def test_candidate_constraints_reach_backend_for_pondered_position(arena, backend, mode):
+    arena.settings.models["dev-mock"] = Model(
+        checkpoint="base", revision="a" * 40, tokenizer_revision="a" * 40,
+        served_name="base", backend=backend, url="http://model-worker",
+    )
+    _, _, _, claim = competition(arena)
+    record = claim["game"]
+    owner = record["black"]
+    board = chess.Board()
+    board.push_uci("e2e4")
+    completion_bodies = []
+
+    def respond(incoming):
+        body = json.loads(incoming.content)
+        if incoming.url.path == "/apply-template":
+            return httpx.Response(200, json={"prompt": "prompt"})
+        if incoming.url.path == "/tokenize":
+            return httpx.Response(200, json={"tokens": [1] * 12, "count": 12})
+        completion_bodies.append(body)
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": '"e7e5"' if mode == "uci" else "0"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 6},
+        })
+
+    gateway = Gateway(arena)
+    await gateway.client.aclose()
+    gateway.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    await gateway.start()
+    try:
+        token = claim["credentials"][owner]
+        rid = gateway.submit(token, request(
+            record, target_fen=board.fen(), decoding=mode, candidates=["e7e5"],
+            **({"reasoning_effort": "none"} if backend == "llamacpp" else {}),
+        ))
+        trace = await terminal(gateway, token, rid)
+        expected = {"type": "string", "enum": ["e7e5"]} if mode == "uci" else {
+            "type": "integer", "enum": [0]
+        }
+        assert trace["output_schema"] == expected
+        body = completion_bodies[0]
+        if backend == "llamacpp":
+            expected_grammar = 'root ::= "\\\"e7e5\\\""' if mode == "uci" else 'root ::= "0"'
+            assert body["grammar"] == expected_grammar
+            assert "response_format" not in body
+            assert body["reasoning_effort"] == "none"
+            assert body["chat_template_kwargs"] == {"enable_thinking": False}
+        else:
+            assert body["response_format"]["json_schema"]["schema"] == expected
+        assert trace["selected_move"] == "e7e5"
+        assert trace["selection_status"] == "valid"
+        assert not arena.get_game(record["id"])["moves"]
     finally:
         await gateway.close()
 

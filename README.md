@@ -39,11 +39,13 @@ Start that worker:
   --alias horizon-dev --jinja --reasoning auto --temp 0.2 --no-webui
 ```
 
-Four slots share the total context allocation, so this development registry sets a **1,024-token per-request context**, a 768-token prompt ceiling and 128-token output ceiling. Prompt limits use the server's template and tokenizer. `config/horizon-development.json` records the local GGUF hash and runtime version; update these if either artifact changes. This GGUF path does not qualify as the official shared-LoRA runtime.
+Four slots share the total context allocation, so this development registry sets a **1,024-token per-request context**. There is no organizer-imposed prompt, output or reasoning token ceiling; participants choose their own budgets or leave them uncapped within the serving context and game clock. Prompt accounting uses the server's template and tokenizer. `config/horizon-development.json` records the local GGUF hash and runtime version; update these if either artifact changes. This GGUF path does not qualify as the official shared-LoRA runtime.
 
 The gateway disables thinking by default for llama.cpp, including warm-up. Participants can set `reasoning_effort` to `none`, `low`, `medium`, or `high` on an inference request to adjust thinking per turn; omission or `null` selects `none`. Start the worker with `--reasoning auto` so requests can enable thinking. The gateway applies the same thinking settings to prompt token accounting and generation. This control is supported only by the llama.cpp development backend; other backends reject explicit effort values at admission. Thinking consumes the request's existing output-token allowance and the player's clock, so a small budget can expire before a final answer appears.
 
 Move decoding excludes complete `<ifm|think>`, `<ifm|think_fast>`, `<ifm|think_faster>` and `<think>` blocks. It also handles a closing reasoning tag left in the content by the fork, such as `</ifm|think_faster>0`, without treating reasoning text as the final move. In UCI mode, a single legal SAN token such as `e4` is also parsed against the exact target position and normalized to UCI; prose, ambiguous answers, illegal SAN and invalid indices still produce no selection. Private traces retain the original content and token usage plus the decoded format.
+
+The SDK starter explicitly sends a strict legal-move enum through `response_format` for its final answer. The gateway imposes no chess response schema: general calls default to `decoding="text"` and may return free text, custom structured output, or native `tool_calls`. Participants execute tools locally and may repeat calls during their turn. `decoding="uci"` or `"candidate_index"` identifies a final move selection for the existing action/evidence check without imposing structured output. Candidate legality and final action legality remain organizer checks. For participant-supplied scalar enums, llama.cpp can use an equivalent JSON literal grammar with thinking disabled; enabled reasoning keeps the schema path. Tool definitions and tool-result messages are included in template/token accounting and generation, and private traces retain assistant messages, schemas, usage, and reasoning controls. The organizer imposes no generation token ceiling or fixed generation wall-time timeout; participant budgets, model context and the game clock apply. See the SDK guides in `~/ChessSDK/docs/custom-agents.md` and `~/ChessSDK/docs/reasoning.md`.
 
 In another terminal:
 
@@ -100,7 +102,7 @@ The supplied Horizon model completed a two-entry bracket with **four games, 24 a
 
 The updated upstream runtime completed an actual `ChessEngine` two-entry fixture with **five games, 30 accepted moves, 45 inference requests and zero invalid moves or failed requests**, including the Armageddon final replay. The replay preserved the deciding game type/time control and swapped its colors. Evidence is retained in `reports/upstream-k2-smoke.json` and `reports/upstream-k2-harness-rehearsal.json`. This six-ply local Metal fixture does not establish A100 capacity or adapter compatibility.
 
-Docker execution, remote builds, PostgreSQL integration and INT4/rank-31 serving on an A40 require deployment rehearsals. Automated tests verify their command and transaction boundaries; they do not establish those hardware/runtime guarantees. No other model download is needed for the current local tests.
+Docker execution, remote builds, PostgreSQL integration and INT4/rank-32 LoRA serving on an A40 require deployment rehearsals. Automated tests verify their command and transaction boundaries; they do not establish those hardware/runtime guarantees. No other model download is needed for the current local tests.
 
 ## Organizer operations
 

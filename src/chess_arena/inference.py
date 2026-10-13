@@ -17,16 +17,67 @@ from typing import Literal
 
 import chess
 import httpx
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from . import game
 from .config import Strict
 from .store import uid
 
+ANSWER_TOKEN_RESERVE = 32
+
+
+def inference_capabilities(model):
+    """Publish controls supported by this entry's serving backend."""
+    return {
+        "transport": "http-unix",
+        "path": "/v1/inference",
+        "reasoning_efforts": ["none", "low", "medium", "high"]
+        if model["backend"] == "llamacpp" else [],
+        "answer_token_reserve": ANSWER_TOKEN_RESERVE,
+    }
+
+
+class ToolFunction(Strict):
+    name: str = Field(min_length=1)
+    description: str | None = None
+    parameters: dict = Field(default_factory=dict)
+    strict: bool | None = None
+
+
+class Tool(Strict):
+    type: Literal["function"] = "function"
+    function: ToolFunction
+
+
+class CalledFunction(Strict):
+    name: str = Field(min_length=1)
+    arguments: str
+
+
+class ToolCall(Strict):
+    id: str = Field(min_length=1)
+    type: Literal["function"] = "function"
+    function: CalledFunction
+
 
 class Message(Strict):
-    role: str
-    content: str = Field(max_length=65536)
+    role: Literal["system", "user", "assistant", "tool"]
+    content: str | None = Field(default=None, max_length=65536)
+    name: str | None = None
+    tool_call_id: str | None = None
+    tool_calls: list[ToolCall] | None = None
+
+    @model_validator(mode="after")
+    def validate_tool_message(self):
+        if self.role == "tool" and not self.tool_call_id:
+            raise ValueError("Tool results require tool_call_id")
+        if self.tool_calls is not None and self.role != "assistant":
+            raise ValueError("Only assistant messages can contain tool calls")
+        if self.tool_call_id is not None and self.role != "tool":
+            raise ValueError("Only tool messages can contain tool_call_id")
+        if self.content is None and not (self.role == "assistant" and self.tool_calls):
+            raise ValueError("Messages require content or assistant tool calls")
+        return self
 
 
 class PromptLimitError(ValueError):
@@ -38,20 +89,57 @@ class Request(Strict):
     attempt_id: str
     position_version: int = Field(ge=0)
     messages: list[Message] = Field(min_length=1, max_length=64)
-    max_tokens: int = Field(default=64, gt=0)
+    max_tokens: int | None = Field(default=None, gt=0)
     temperature: float = Field(default=0, ge=0, le=2)
     top_p: float = Field(default=1, gt=0, le=1)
     stop: list[str] = Field(default_factory=list, max_length=8)
     seed: int | None = Field(default=None, ge=0, le=2**32 - 1)
     target_fen: str | None = None
-    decoding: str = "uci"
+    decoding: str = "text"
     candidates: list[str] = Field(default_factory=list, max_length=256)
+    response_format: dict | None = None
+    tools: list[Tool] | None = None
+    tool_choice: str | dict | None = None
+    parallel_tool_calls: bool | None = None
     reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
+    reasoning_budget_tokens: int | None = Field(default=None, ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_response_format(self):
+        if self.response_format is not None:
+            kind = self.response_format.get("type")
+            if kind not in ("text", "json_object", "json_schema"):
+                raise ValueError("Unsupported response_format type")
+            if kind == "json_schema":
+                wrapper = self.response_format.get("json_schema")
+                if not isinstance(wrapper, dict) or not isinstance(wrapper.get("schema"), dict):
+                    raise ValueError("response_format requires a JSON schema object")
+        if isinstance(self.tool_choice, str) and self.tool_choice not in ("auto", "none", "required"):
+            raise ValueError("Unsupported tool_choice")
+        if isinstance(self.tool_choice, dict):
+            function = self.tool_choice.get("function")
+            if (self.tool_choice.get("type") != "function" or not isinstance(function, dict)
+                    or function.get("name") not in {tool.function.name for tool in self.tools or []}):
+                raise ValueError("tool_choice must name a supplied function")
+        if self.tool_choice in ("auto", "required") and not self.tools:
+            raise ValueError("tool_choice requires tools")
+        return self
 
 
 def final_answer(content):
     """Exclude reasoning blocks and K2 closing tags left by the serving parser."""
     text = content.strip()
+    # Gemma 4's thought channel may be left inline by a serving parser.
+    while opening := re.search(r"<\|channel>thought\s*", text):
+        end = text.find("<channel|>", opening.end())
+        if end < 0:
+            return ""
+        text = text[: opening.start()] + " " + text[end + len("<channel|>") :]
+    text = text.strip()
+    if text.endswith("<channel|>"):
+        text = text[: -len("<channel|>")]
+    if "<channel|>" in text:
+        text = text.rsplit("<channel|>", 1)[-1]
     tag = r"(?:ifm\|think(?:_fast(?:er)?)?|think)"
     while opening := re.search(r"<(" + tag + r")>", text):
         closing_tag = f"</{opening.group(1)}>"
@@ -67,12 +155,40 @@ def final_answer(content):
     return text.strip()
 
 
-def llama_reasoning_controls(effort=None):
+def llama_reasoning_controls(effort=None, budget=-1):
     effort = effort or "none"
+    # In the pinned runtime, a zero budget with an open thinking prefill can
+    # become inactive before generation. Disable thinking explicitly instead.
+    if budget == 0:
+        effort = "none"
     return {
         "reasoning_effort": effort,
         "chat_template_kwargs": {"enable_thinking": effort != "none"},
+        "reasoning_format": "auto",
+        # Turn off the budget sampler as well as the template when thinking is
+        # disabled: replaying a closed prefill with budget 0 breaks Nemotron.
+        "reasoning_budget_tokens": budget if effort != "none" else -1,
     }
+
+
+def response_controls(response_format, backend, *, reasoning=False, tools=False):
+    """Adapt a participant's format to the backend without imposing a move schema."""
+    if response_format is None:
+        return {}
+    wrapper = response_format.get("json_schema", {})
+    schema = wrapper.get("schema", {}) if isinstance(wrapper, dict) else {}
+    values = schema.get("enum") if isinstance(schema, dict) else None
+    # Generic scalar-enum optimization: preserve JSON literals, including quotes
+    # for a singleton string. Tool rounds and unconstrained calls never use it.
+    if (backend == "llamacpp" and not reasoning and not tools
+            and response_format.get("type") == "json_schema"
+            and wrapper.get("strict") is True
+            and set(schema) == {"type", "enum"} and isinstance(values, list) and values
+            and (schema["type"] == "string" and all(isinstance(v, str) for v in values)
+                 or schema["type"] == "integer" and all(type(v) is int for v in values))):
+        literals = [json.dumps(value) for value in values]
+        return {"grammar": "root ::= " + " | ".join(json.dumps(value) for value in literals)}
+    return {"response_format": response_format}
 
 
 def decode_move(content, mode="uci", candidates=None, target_fen=None):
@@ -110,6 +226,7 @@ class GenerationResult:
     usage: dict
     finish_reason: str
     reasoning_content: str | None = None
+    message: dict | None = None
 
     def __iter__(self):
         # Preserve the three-value interface used by development backends.
@@ -117,6 +234,12 @@ class GenerationResult:
 
 
 def selection_diagnostics(output, request, finish_reason, target_fen):
+    if request["decoding"] == "text":
+        return {
+            "selected_move": None, "selection_format": None,
+            "selection_status": "not_applicable", "selection_reason": "general_inference",
+            "output_truncated": finish_reason == "length",
+        }
     selected = decode_move(output, request["decoding"], request["candidates"], target_fen)
     text = final_answer(output)
     reason = "valid_selection"
@@ -150,6 +273,9 @@ def selection_diagnostics(output, request, finish_reason, target_fen):
             legal = False
         if not legal:
             reason = "illegal_selection"
+        elif request["candidates"] and selected not in request["candidates"]:
+            reason = "selection_outside_candidates"
+            selected = None
     return {
         "selected_move": selected,
         "selection_format": selection_format,
@@ -171,7 +297,7 @@ class Gateway:
         self.closed = False
         self.on_service_failure = None
         self.client = httpx.AsyncClient(
-            timeout=httpx.Timeout(120, connect=5),
+            timeout=httpx.Timeout(None, connect=5),
             trust_env=False,
             limits=httpx.Limits(max_keepalive_connections=0),
         )
@@ -190,6 +316,12 @@ class Gateway:
         await self.client.aclose()
 
     async def warm(self, entry):
+        # Warm-up is infrastructure preparation, outside the player's clock.
+        # Bound routing and generation even though normal inference has no wall-time cap.
+        async with asyncio.timeout(self.arena.settings.startup_seconds):
+            await self._warm(entry)
+
+    async def _warm(self, entry):
         model = self.arena.settings.models[entry["model_id"]]
         if entry["model"] != model.model_dump():
             raise ValueError("Frozen model registry differs from running registry")
@@ -244,14 +376,12 @@ class Gateway:
         settings = self.arena.settings
         if len(request.model_dump_json().encode()) > settings.message_bytes:
             raise ValueError("Inference request exceeds message size")
-        if request.max_tokens > settings.output_tokens:
-            raise ValueError("Output limit exceeded")
-        if request.decoding not in ("uci", "candidate_index"):
+        if request.decoding not in ("text", "uci", "candidate_index"):
             raise ValueError("Unsupported decoding mode")
         if request.decoding == "candidate_index" and not request.candidates:
             raise ValueError("Candidate decoding requires a recorded candidate list")
-        if any(m.role not in ("system", "user", "assistant") for m in request.messages):
-            raise ValueError("Unsupported message role")
+        if request.decoding == "text" and request.candidates:
+            raise ValueError("Candidates require move decoding")
         with self.arena.store.transaction() as tx:
             entry_id, record = self.arena.agent_identity(token, tx)
             if record["id"] != request.game_id or record["attempt_id"] != request.attempt_id:
@@ -269,12 +399,35 @@ class Gateway:
             if key in self.outstanding:
                 raise ValueError("One outstanding inference request per agent")
             entry = tx.get("entry", entry_id)
-            if request.reasoning_effort is not None and entry["model"]["backend"] != "llamacpp":
-                raise ValueError("Reasoning effort controls require the llama.cpp backend")
+            if (
+                request.reasoning_effort is not None or request.reasoning_budget_tokens is not None
+            ) and entry["model"]["backend"] != "llamacpp":
+                raise ValueError("Reasoning controls require the llama.cpp backend")
+            direct_budget = entry["model"]["backend"] == "llamacpp" and (
+                "reasoning_budget_tokens" in request.model_fields_set
+            )
+            effort = request.reasoning_effort or (
+                "high" if direct_budget and request.reasoning_budget_tokens != 0 else "none"
+            )
+            budget = request.reasoning_budget_tokens
+            if budget is not None:
+                if effort == "none" and budget:
+                    raise ValueError("A positive reasoning budget requires thinking enabled")
+            else:
+                budget = -1 if effort != "none" else 0
             fen = request.target_fen or game.board_of(record).fen()
             board = chess.Board(fen)
             if not board.is_valid():
                 raise ValueError("Invalid target position")
+            legal = {move.uci() for move in board.legal_moves}
+            if any(candidate not in legal for candidate in request.candidates):
+                raise ValueError("Candidate moves must be legal in the target position")
+            controls = response_controls(
+                request.response_format, entry["model"]["backend"],
+                reasoning=effort != "none" and budget != 0, tools=bool(request.tools),
+            )
+            schema_wrapper = (request.response_format or {}).get("json_schema")
+            output_schema = schema_wrapper.get("schema") if isinstance(schema_wrapper, dict) else None
             trace = {
                 "id": uid("request"),
                 "entry": entry_id,
@@ -289,6 +442,10 @@ class Gateway:
                 "model": entry["model"],
                 "adapter": entry["adapter"],
                 "request": request.model_dump(),
+                "output_schema": output_schema,
+                "generation_constraints": controls,
+                "effective_reasoning_effort": "none" if "grammar" in controls or budget == 0 else effort,
+                "effective_reasoning_budget_tokens": 0 if "grammar" in controls else budget,
                 "queued_at": time.time(),
                 "queued_mono": self.arena.now(),
                 "status": "queued",
@@ -371,7 +528,12 @@ class Gateway:
                         usage=usage,
                         finish_reason=reason,
                         reasoning_content=result.reasoning_content if isinstance(result, GenerationResult) else None,
-                        **selection_diagnostics(output, trace["request"], reason, trace["target_fen"]),
+                        message=(result.message if isinstance(result, GenerationResult) and result.message
+                                 else {"role": "assistant", "content": output}),
+                        **selection_diagnostics(
+                            "" if isinstance(result, GenerationResult) and result.message and result.message.get("tool_calls") else output,
+                            trace["request"], reason, trace["target_fen"],
+                        ),
                     )
                     if current["selection_status"] == "invalid":
                         logging.getLogger(__name__).error(
@@ -425,31 +587,49 @@ class Gateway:
         if trace["model"] != model.model_dump():
             raise ValueError("Frozen registry mismatch")
         request = trace["request"]
-        messages = request["messages"]
+        messages = [{k: v for k, v in message.items() if v is not None}
+                    for message in request["messages"]]
+        tool_controls = {key: request[key] for key in ("tools", "tool_choice", "parallel_tool_calls")
+                         if request.get(key) is not None}
+        if request.get("tools") is not None:
+            tool_controls["tools"] = [Tool.model_validate(tool).model_dump(exclude_none=True)
+                                      for tool in request["tools"]]
         reasoning = (
-            llama_reasoning_controls(request.get("reasoning_effort"))
+            llama_reasoning_controls(
+                trace["effective_reasoning_effort"], trace["effective_reasoning_budget_tokens"]
+            )
             if model.backend == "llamacpp"
             else {}
         )
         if model.backend == "mock":
-            prompt_count = sum(len(m["content"].split()) for m in messages)
+            prompt_count = len(json.dumps({"messages": messages, **tool_controls}).split())
             if (
-                prompt_count > self.arena.settings.prompt_tokens
-                or prompt_count + request["max_tokens"] > model.context_tokens
+                prompt_count >= model.context_tokens
+                or request["max_tokens"] is not None
+                and prompt_count + request["max_tokens"] > model.context_tokens
             ):
                 raise PromptLimitError("Prompt/context limit exceeded")
             await asyncio.sleep(0.01)
+            if request["decoding"] == "text":
+                if request.get("tools") and not any(m["role"] == "tool" for m in messages) and request.get("tool_choice") != "none":
+                    message = {"role": "assistant", "content": None, "tool_calls": [{
+                        "id": "mock-tool-1", "type": "function", "function": {
+                            "name": request["tools"][0]["function"]["name"], "arguments": "{}",
+                        },
+                    }]}
+                    return GenerationResult("", {"prompt_tokens": prompt_count, "completion_tokens": 1, "estimated": True}, "tool_calls", message=message)
+                return GenerationResult("Local mock response.", {"prompt_tokens": prompt_count, "completion_tokens": 1, "estimated": True}, "stop")
             board = chess.Board(trace["target_fen"])
             # Development model output; the controller never substitutes a move.
             moves = sorted(m.uci() for m in board.legal_moves)
             if request["decoding"] == "candidate_index":
                 output = "0"
             else:
-                output = moves[0] if moves else "resign"
+                output = request["candidates"][0] if request["candidates"] else moves[0]
             return (
                 output,
                 {
-                    "prompt_tokens": sum(len(m["content"].split()) for m in messages),
+                    "prompt_tokens": prompt_count,
                     "completion_tokens": 1,
                     "estimated": True,
                 },
@@ -459,14 +639,14 @@ class Gateway:
         if model.backend == "vllm":
             tokens = await self.client.post(
                 model.url.rstrip("/") + "/tokenize",
-                json={**routing, "messages": messages, "add_generation_prompt": True},
+                json={**routing, "messages": messages, **tool_controls, "add_generation_prompt": True},
             )
             tokens.raise_for_status()
             prompt_count = tokens.json()["count"]
         elif model.backend == "llamacpp":
             template = await self.client.post(
                 model.url.rstrip("/") + "/apply-template",
-                json={"messages": messages, **reasoning},
+                json={"messages": messages, **tool_controls, **trace["generation_constraints"], **reasoning},
             )
             template.raise_for_status()
             tokens = await self.client.post(
@@ -477,19 +657,23 @@ class Gateway:
             prompt_count = len(tokens.json()["tokens"])
         else:
             # Conservative byte bound for local development; official serving uses tokenizer counts.
-            prompt_count = sum(len(m["content"].encode()) for m in messages) + len(messages) * 16
+            prompt_count = len(json.dumps({"messages": messages, **tool_controls}).encode())
         if (
-            prompt_count > self.arena.settings.prompt_tokens
-            or prompt_count + request["max_tokens"] > model.context_tokens
+            prompt_count >= model.context_tokens
+            or request["max_tokens"] is not None
+            and prompt_count + request["max_tokens"] > model.context_tokens
         ):
             raise PromptLimitError("Prompt/context limit exceeded")
         body = {
             **routing,
             "messages": messages,
-            "max_tokens": request["max_tokens"],
+            "max_tokens": request["max_tokens"] if request["max_tokens"] is not None
+            else model.context_tokens - prompt_count,
             "temperature": request["temperature"],
             "top_p": request["top_p"],
             "stream": False,
+            **trace["generation_constraints"],
+            **tool_controls,
             **({"cache_prompt": False} if model.backend == "llamacpp" else {}),
             **reasoning,
         }
@@ -511,18 +695,27 @@ class Gateway:
         reasoning_content = message.get("reasoning_content", message.get("reasoning"))
         if reasoning_content is not None and not isinstance(reasoning_content, str):
             raise ValueError("Backend reasoning content must be text")
-        return GenerationResult(message["content"] or "", usage, choice["finish_reason"], reasoning_content)
+        assistant = {"role": "assistant", "content": message.get("content")}
+        if assistant["content"] is not None and not isinstance(assistant["content"], str):
+            raise ValueError("Backend content must be text or null")
+        if message.get("tool_calls"):
+            assistant["tool_calls"] = [ToolCall.model_validate(call).model_dump()
+                                       for call in message["tool_calls"]]
+        return GenerationResult(message.get("content") or "", usage, choice["finish_reason"], reasoning_content, assistant)
 
     async def cancel(self, request_id, reason="participant_cancelled"):
         with self.arena.store.transaction() as tx:
             trace = tx.get("inference", request_id)
-            if trace["status"] not in ("queued", "running"):
+            if trace["status"] not in ("queued", "running", "cancelled"):
                 return
-            trace.update(status="cancelled", reason=reason)
-            tx.put("inference", request_id, trace)
+            pending = trace["status"] != "cancelled"
+            if pending:
+                trace.update(status="cancelled", reason=reason)
+                tx.put("inference", request_id, trace)
         task = self.active.get(request_id)
         if task:
-            task.cancel()
+            if pending:
+                task.cancel()
             try:
                 # A task cancelled before its first instruction never enters execute's
                 # try/finally. Gather consumes the child cancellation, not our caller's.
@@ -538,14 +731,23 @@ class Gateway:
         self.wake.set()
 
     async def cancel_game(self, game_id, reason):
-        with self.arena.store.transaction() as tx:
-            ids = [
-                t["id"]
-                for t in tx.all("inference")
-                if t["game"] == game_id and t["status"] in ("queued", "running")
-            ]
+        # Restart recovery closes persisted work before a new gateway starts.
+        # During this gateway's lifetime, outstanding owns all pending requests.
+        ids = [rid for (gid, _), rid in self.outstanding.items() if gid == game_id]
         for request_id in ids:
             await self.cancel(request_id, reason)
+
+    async def cancel_closed_games(self, reason):
+        pending_games = {gid for gid, _ in self.outstanding}
+        if not pending_games:
+            return
+        with self.arena.store.transaction() as tx:
+            closed = [
+                gid for gid in pending_games
+                if tx.get("game", gid)["status"] != "running"
+            ]
+        for game_id in closed:
+            await self.cancel_game(game_id, reason)
 
     def read(self, token, request_id):
         with self.arena.store.transaction() as tx:

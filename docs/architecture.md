@@ -16,6 +16,23 @@ The organizer owns the board, accepted history, clocks, outcomes, bracket and mo
 
 No implementation code was copied from `llm_chess` or UNO. The spec's old documentation-only instructions were treated as source context; the user's request authorizes this implementation and supersedes its participant/practice scope.
 
+## Participant inference and final answers
+
+The gateway defaults to general inference (`decoding="text"`). Participants own
+response formats, tool definitions, tool execution, and recursive agent loops.
+Assistant responses retain native tool calls, and subsequent tool messages use
+matching call IDs. The SDK starter shows a strict enum of legal UCI moves for the
+final answer and offers an optional `generate_move()` helper. The organizer never
+synthesizes that schema. Backend adaptation may compile a participant-supplied
+scalar enum into an equivalent grammar; it does not bind general calls to chess.
+
+Final requests may set `decoding="uci"` or `"candidate_index"` with or without
+structured output. The existing move-evidence rule correlates the submitted move
+with that recorded model selection for the same position, entry and execution
+barrier. General planning/tool responses are recorded without chess-selection
+errors. Queueing, clock charging, cancellation, frozen model routing, and context
+accounting apply to every call, including tool rounds.
+
 ## Development defaults
 
 | Setting | Default |
@@ -25,13 +42,13 @@ No implementation code was copied from `llm_chess` or UNO. The spec's old docume
 | Invalid attempts | 3 cumulative faults per player per game |
 | Match admission / model sequences | 2 concurrent matches / 4 active requests |
 | Per-agent inference | One outstanding request, moving or pondering |
-| Prompt / output | 2,048 / 128 tokens, also constrained by model context |
+| Prompt / output / reasoning | No organizer token ceiling; participant controls, serving context and game clock apply |
 | Protocol line / request | 65,536 bytes |
 | Startup / shutdown / lease | 15 / 3 / 30 seconds |
 | Container CPU / RAM / process cap | 1 CPU / 512 MiB / 64 processes |
 | Writable workspace / stderr | 64 MiB tmpfs / 65,536 bytes total per harness |
 | Captured source / image budget | 256 MiB expanded source, 10,000 members / 2 GiB saved image |
-| Adapter | Optional; rank 31 when present; byte cap, dtype and shapes pending approval |
+| Adapter | Optional; rank 1–32 when present; byte cap, dtype and shapes pending approval |
 | Recovery | Hold an invalid attempt; operator authorizes a complete game replay |
 
 These are configurable development choices. Official release requires explicit parameter approval and completed rehearsals. Source/image budgets are intake limits; event-specific changes require a reviewed code/configuration release. Private Git repositories use organizer-host credential helpers, never embedded HTTPS passwords. Builds have no network and need preloaded parent images and dependencies. Assets must be in the captured commit; Git LFS pointers are not automatically resolved.
@@ -52,7 +69,7 @@ Each bracket match has one advancing winner. A main draw starts Armageddon; a dr
 
 Containers run without network, GPU devices, host credentials or a Docker socket. A read-only mount exposes an inference-only Unix HTTP socket. Authentication independently scopes that endpoint to one entry and attempt. Containers use a read-only root, non-root UID, capability removal, no privilege escalation, bounded resources, private IPC and a bounded tmpfs. Source capture and builds belong on a separate host. Runtime image IDs, source and adapter hashes are frozen in entries.
 
-Separate worker endpoints serve unrelated bases; requests for the same exact base reach that runtime's continuous batcher with the entry's registered adapter alias. No participant-supplied model selector reaches a worker. vLLM prefix caching is disabled. Model and tokenizer revisions, runtime, quantization, compute/cache/adapter precision and measured GPU memory shares must be fixed before approval. The vLLM launcher allocates supported rank-32 capacity for the required rank-31 tensors; actual rank-31 compatibility must be demonstrated, not inferred.
+Separate worker endpoints serve unrelated bases; requests for the same exact base reach that runtime's continuous batcher with the entry's registered adapter alias. No participant-supplied model selector reaches a worker. vLLM prefix caching is disabled. Model and tokenizer revisions, runtime, quantization, compute/cache/adapter precision and measured GPU memory shares must be fixed before approval. The vLLM launcher allocates rank-32 capacity; actual rank-1-through-32 adapter compatibility must be demonstrated, not inferred.
 
 PostgreSQL uses an advisory transaction lock for state mutations; result acceptance, loss accounting and downstream match release happen in one transaction. SQLite/WAL serves local development. Records contain frozen policy without database credentials or host artifact-root paths. The store is intentionally simple and serializes organizer mutations; high-volume tuning requires profiling before changes to these invariants.
 

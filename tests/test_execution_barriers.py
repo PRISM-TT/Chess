@@ -64,6 +64,13 @@ def test_suspension_stops_actual_processes_and_both_clocks_then_resumes(tmp_path
             )
             assert "T" in status
         first, _ = wait_game(client, lambda g: g["id"] == gid)
+        duplicate = client.post(
+            f"/v1/operator/games/{gid}/suspend", headers=AUTH, json={"reason": "Duplicate pause"}
+        )
+        assert duplicate.status_code == 200 and duplicate.json()["status"] == "suspended"
+        unchanged = app.state.arena.get_game(gid)
+        assert unchanged["barrier"] == 1 and len(unchanged["suspensions"]) == 1
+        assert all(session.process.returncode is None for session in active.sessions.values())
         time.sleep(0.2)
         second, state = wait_game(client, lambda g: g["id"] == gid)
         assert first["clock"] == second["clock"] and first["moves"] == second["moves"]
@@ -92,3 +99,21 @@ def test_organizer_inference_failure_suspends_instead_of_forfeiting(tmp_path):
             app.state.arena.get_game(record["id"])["suspensions"][-1]["reason"]
             == "organizer_inference_failure"
         )
+
+
+def test_stalled_warm_up_holds_match_and_releases_worker(tmp_path):
+    settings = Settings(database_url=f"sqlite:///{tmp_path}/warm.db", startup_seconds=0.05)
+    app = create_app(settings, "operator-test")
+
+    async def stalled(_):
+        await asyncio.Event().wait()
+
+    app.state.gateway._warm = stalled
+    with TestClient(app) as client:
+        start_match(client)
+        record, state = wait_game(client, lambda g: g["status"] == "invalid")
+        assert record["reason"] == "runner_infrastructure:TimeoutError"
+        tree = state["tournaments"][0]
+        match = next(m for m in tree["matches"] if m["game_id"] == record["id"])
+        assert match["status"] == "held" and match["lease"] is None
+        assert not any(tree["losses"].values())

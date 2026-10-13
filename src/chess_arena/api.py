@@ -110,7 +110,12 @@ def install_errors(app):
 
     @app.exception_handler(ValueError)
     async def value_error(request, exc):
-        logging.getLogger(__name__).error("API rejected %s %s status=409 reason=%s", request.method, request.url.path, str(exc))
+        expected_cancellation = request.url.path == "/v1/inference" and str(exc) in (
+            "Stale observation", "Inference admission closed for this attempt"
+        )
+        logger = logging.getLogger(__name__)
+        log = logger.info if expected_cancellation else logger.error
+        log("API rejected %s %s status=409 reason=%s", request.method, request.url.path, str(exc))
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(PermissionError)
@@ -161,14 +166,7 @@ def create_app(settings=None, operator_token=None, store=None, start_workers=Tru
                 skip={gid for gid, active in runner.running.items() if active.has_timely_action()}
             )
             arena.expire_leases()
-            with store.transaction() as tx:
-                closed = [
-                    g["id"]
-                    for g in tx.all("game")
-                    if g["status"] in ("ended", "invalid", "suspended")
-                ]
-            for game_id in closed:
-                await gateway.cancel_game(game_id, "admission_closed")
+            await gateway.cancel_closed_games("admission_closed")
             await asyncio.sleep(0.05)
 
     @asynccontextmanager

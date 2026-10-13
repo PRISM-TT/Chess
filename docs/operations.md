@@ -23,7 +23,7 @@ Register a team in the console. On the intake host, create an organizer manifest
 
 Run `load-image` on the evaluation/validation host, after transferring the captured artifact directory and database records through the organizer's storage process. It verifies the saved image archive hash, loads the captured image, and checks its immutable Docker ID. It never rebuilds participant code. Git credential helpers operate only on the intake host; do not put fetching credentials in Docker build contexts, URLs or manifests. Build diagnostics deliberately omit raw subprocess output that might contain credentials. Source capture failures and build failures retain separate status records.
 
-For an adapted entry, configure the approved tensor schema, rank-31 shapes, byte cap and dtype first. Bad adapters fail rather than silently using base weights. Launch the approved base with a candidate alias while it is being validated:
+For an adapted entry, configure the approved tensor schema using rank-31 dimensions as the rank-axis marker, plus the byte cap and dtype. Intake accepts ranks 1 through 32 and checks the rank-adjusted shapes. Bad adapters fail rather than silently using base weights. Launch the approved base with a candidate alias while it is being validated:
 
 ```sh
 .venv/bin/chess-arena --config config/local.json model-worker BASE_ID \
@@ -74,6 +74,6 @@ Restore into an isolated test deployment first. Verify source/image/adapter hash
 
 Use an approved configuration with PostgreSQL and pinned vLLM INT4 bases, checkpoint/tokenizer commits, quantization, dtypes, runtime, adapter schemas and measured residency shares. Confirm clocks, correction limits, resource budgets, cutoff and whole-game replay policy. Mark `release_parameters_approved` only after reviewing the complete event schedule. Run `check-release` before creating an official bracket.
 
-Release rehearsals must cover A40 capacity with both sides pondering, rank-31 adapters, two bases, shared bases, cancellation, execution barriers, Docker runtime isolation, separate build isolation, full brackets, recovery, backup/restore, tool provenance and privacy. All checks start false. The local Horizon success does not set any A40 or production-isolation check true.
+Release rehearsals must cover A40 capacity with both sides pondering, rank-32 adapters, two bases, shared bases, cancellation, execution barriers, Docker runtime isolation, separate build isolation, full brackets, recovery, backup/restore, tool provenance and privacy. All checks start false. The local Horizon success does not set any A40 or production-isolation check true.
 
 Still needed from organizers before official release: the approved model list and immutable revisions; exact INT4 format/runtime; adapter byte cap/dtype/schema; confirmed clocks and container limits; cutoff and replacement/withdrawal/placement rules; privacy/retention/appeals policy; and access to the A40, PostgreSQL, evaluation Docker host and isolated builder for rehearsals. Development work can continue with the shipped defaults.

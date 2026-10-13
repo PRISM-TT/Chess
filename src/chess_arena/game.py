@@ -147,11 +147,10 @@ def apply_action(
     if colour is None:
         raise PermissionError("Entry is not in this attempt")
     aid = action.get("action_id")
-    if not isinstance(aid, str) or not 1 <= len(aid) <= 128:
-        return invalid_action(game, colour, "invalid_action_id", received_at, invalid_limit)
-    key = f"{entry}:{aid}"
-    fingerprint = digest(action)
-    previous = game["actions"].get(key)
+    valid_id = isinstance(aid, str) and 1 <= len(aid) <= 128
+    key = f"{entry}:{aid}" if valid_id else None
+    fingerprint = digest(action) if valid_id else None
+    previous = game["actions"].get(key) if valid_id else None
     if previous:
         if previous["digest"] != fingerprint:
             return {
@@ -178,6 +177,8 @@ def apply_action(
         response["reason"] = "before_turn_boundary"
     elif tick(game, received_at):
         response["reason"] = "timeout"
+    elif not valid_id:
+        response = invalid_action(game, colour, "invalid_action_id", received_at, invalid_limit)
     elif action.get("action") == "resign":
         game["remaining"] = balances(game, received_at)
         win(game, "black" if colour == "white" else "white", "resignation")
@@ -226,7 +227,8 @@ def apply_action(
                     accepted=True, reason="legal_move", position_version=game["version"]
                 )
     response.update(status=game["status"], result=game["result"])
-    game["actions"][key] = {"digest": fingerprint, "response": response}
+    if valid_id:
+        game["actions"][key] = {"digest": fingerprint, "response": response}
     return response
 
 

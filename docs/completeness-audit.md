@@ -22,7 +22,7 @@ by this audit.
 | --- | --- | --- |
 | R01 | Event, teams of 1–5, shared 24-hour development window | Rules describe it. Chess records team names/IDs, not member rosters or a development-window scheduler. Collect/enforce eligibility and window in the event registration process. |
 | R02 | Approved frozen Hugging Face bases, INT4 serving | Frozen registries, worker launcher and entry-bound inference are implemented. Shipped config uses a development mock; the real approved revisions, quantization/runtime and A40 compatibility are still absent. |
-| R03 | Optional rank-31 LoRA with prescribed shape/dtype/byte cap | Intake validates rank, schema, byte cap, finite tensors and base identity. Serving aliases are isolated and failures do not fall back. Byte cap/dtype/schema and actual INT4/rank-31 serving need approval/rehearsal. |
+| R03 | Optional rank-1-through-32 LoRA with prescribed shape/dtype/byte cap | Intake validates rank, schema, byte cap, finite tensors and base identity. Serving aliases are isolated and failures do not fall back. Byte cap/dtype/schema and actual INT4/rank-32 serving need approval/rehearsal. |
 | R04 | Team-chosen training data; Stockfish labels/rewards permitted | Documented policy. Training and dataset preparation are participant work. The new API is personal game play, not an unlimited analysis/label-generation endpoint. |
 | R05 | Participant harness/Dockerfile, permitted custom tools, LLM selects move | Arbitrary JSONL executables, Docker isolation commands, evidence correlation and human provenance attestation exist. Evidence is not proof of causal LLM ownership. Actual container/build isolation and compliant/noncompliant examples require event review. |
 | R06 | Shared organizer inference, frozen base/optional adapter | Authenticated attempt-scoped HTTP over a mounted Unix socket; no participant model override; usage and cancellation records. Real vLLM backend behavior remains a deployment rehearsal. |
@@ -112,7 +112,7 @@ license and binary were retained; no security setting was disabled to run it.
 
 1. Publish the approved model list and exact checkpoint/tokenizer commits,
    INT4 format/runtime, compute/cache/adapter dtypes, tensor schemas and adapter
-   byte cap. Validate rank-31 adapters and two resident bases on the actual A40.
+   byte cap. Validate rank-32 adapters and two resident bases on the actual A40.
 2. Approve main/Armageddon clocks, inference/context limits, CPU/RAM/process/log
    budgets, concurrency, cutoff, replacement/repair policy, withdrawals, placement
    ties, appeals, privacy and retention. SDK development defaults remain provisional.

@@ -1,0 +1,38 @@
+diff --git a/common/parsers/k2-horizon.cpp b/common/parsers/k2-horizon.cpp
+index b73734f..a774747 100644
+--- a/common/parsers/k2-horizon.cpp
++++ b/common/parsers/k2-horizon.cpp
+@@ -47,6 +47,12 @@ common_chat_params common_chat_params_init_k2_horizon(const common_chat_template
+ 
+     data.thinking_start_tag = THINK_START;
+     data.thinking_end_tags  = { THINK_END };
++    // Some checkpoints close fast reasoning with another native thinking tag.
++    for (const auto & tag : { "</ifm|think>", "</ifm|think_fast>", "</ifm|think_faster>" }) {
++        if (THINK_END != tag) {
++            data.thinking_end_tags.push_back(tag);
++        }
++    }
+ 
+     data.preserved_tokens = data.thinking_end_tags;
+     data.preserved_tokens.insert(data.preserved_tokens.end(), {
+diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
+index 09f5936..f589b49 100644
+--- a/tests/test-chat.cpp
++++ b/tests/test-chat.cpp
+@@ -4894,6 +4894,16 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
+     {
+         auto tst = peg_tester("models/templates/IFM-K2-Horizon.jinja", detailed_debug);
+ 
++        for (const std::string effort : { "medium", "low" }) {
++            tst.test("Compare moves</ifm|think>\"e2e4\"")
++                .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
++                .chat_template_kwargs({ { "reasoning_effort", json(effort).dump() } })
++                .json_schema(R"({"type":"string","enum":["e2e4","d2d4"]})")
++                .expect_reasoning("Compare moves")
++                .expect_content("\"e2e4\"")
++                .run();
++        }
++
+         tst.test("I'm\nthinking</ifm|think>Hello, world!\nWhat's up?")
+             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+             .expect(message_assist_thoughts)

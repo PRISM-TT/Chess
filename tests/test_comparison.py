@@ -27,7 +27,7 @@ async def test_comparison_inference_requires_scoped_identity_and_model_evidence(
     await gateway.start()
     try:
         request = Request(game_id=record["id"], attempt_id=record["attempt_id"],
-                          position_version=0, messages=[{"role": "user", "content": "Move"}])
+                          position_version=0, decoding="uci", messages=[{"role": "user", "content": "Move"}])
         with pytest.raises(PermissionError):
             gateway.submit("different-token", request)
         rid = gateway.submit(token, request)

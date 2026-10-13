@@ -34,8 +34,9 @@ def validate_adapter(path, config_path, model, settings):
     if path.stat().st_size > settings.adapter_max_bytes:
         raise ValueError("Adapter exceeds byte cap")
     config = json.loads(Path(config_path).read_text())
-    if config.get("r") != 31 or config.get("peft_type") != "LORA":
-        raise ValueError("Adapter must be a rank-31 LoRA")
+    rank = config.get("r")
+    if type(rank) is not int or not 1 <= rank <= 32 or config.get("peft_type") != "LORA":
+        raise ValueError("Adapter must be a LoRA with rank from 1 to 32")
     if config.get("rank_pattern") or config.get("use_dora") or config.get("modules_to_save"):
         raise ValueError("Unsupported adapter tensor layout")
     if config.get("base_model_name_or_path") != (model.adapter_checkpoint or model.checkpoint):
@@ -47,11 +48,12 @@ def validate_adapter(path, config_path, model, settings):
         if set(tensors.keys()) != set(model.adapter_shapes):
             raise ValueError("Adapter tensor names differ from approved schema")
         for name, shape in model.adapter_shapes.items():
-            view = tensors.get_slice(name)
-            if view.get_shape() != shape or view.get_dtype() != settings.adapter_dtype:
-                raise ValueError(f"Adapter tensor shape/dtype mismatch: {name}")
             if len(shape) != 2 or 31 not in shape:
-                raise ValueError("Registry tensor schema must prescribe rank 31")
+                raise ValueError("Registry tensor schema must use rank 31 as its rank-axis marker")
+            expected_shape = [rank if dimension == 31 else dimension for dimension in shape]
+            view = tensors.get_slice(name)
+            if view.get_shape() != expected_shape or view.get_dtype() != settings.adapter_dtype:
+                raise ValueError(f"Adapter tensor shape/dtype mismatch: {name}")
     with path.open("rb") as source:
         header_size = struct.unpack("<Q", source.read(8))[0]
         if header_size > 8 * 1024 * 1024:
@@ -76,7 +78,7 @@ def validate_adapter(path, config_path, model, settings):
     return {
         "digest": hash_file(path),
         "config_digest": hash_file(config_path),
-        "rank": 31,
+        "rank": rank,
         "dtype": settings.adapter_dtype,
         "bytes": path.stat().st_size,
     }

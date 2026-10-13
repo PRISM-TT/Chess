@@ -7,10 +7,14 @@ manifest so a new Pod can reproduce the same model and runtime identities.
 
 `setup.sh` installs compiler/Python dependencies, downloads the four approved
 Q4_K_M files, records immutable Hugging Face revisions and SHA-256 hashes, and
-builds one CUDA-enabled upstream llama.cpp runtime for all four bases. K2 Horizon
+builds one CUDA-enabled llama.cpp runtime for all four bases from the pinned
+upstream source plus `patches/k2-thinking-end-tags.patch`. The compatibility patch
+accepts Horizon's native closing tags across effort modes; its checksum is
+recorded alongside the runtime version. K2 Horizon
 support merged upstream on October 6, 2026. The runtime is pinned to a source commit; CUDA compilation targets A100
 (compute capability 8.0). Run on an Ubuntu 24.04 CUDA development template with
-`nvcc` available. Build success and model support still need GPU rehearsal.
+`nvcc` available. The structured-output and reasoning path has been smoke-tested
+on an A40; A100 event capacity still needs rehearsal.
 
 ```sh
 cd /workspace/Chess
@@ -26,6 +30,49 @@ is at most two concurrent matches and four total sequences on one GPU or sixteen
 settings, not measured event capacity guarantees. `serve.py` without
 `--workers-only` also runs the development operator service on loopback port
 8000. Access it through an SSH tunnel; do not expose model worker ports.
+
+## Structured output and reasoning probe
+
+Before full game rehearsal, test the exact GGUF templates on the live workers.
+Use the config path printed by `serve.py --workers-only`:
+
+```sh
+/workspace/chess/venv/bin/python deploy/runpod/probe_structured_reasoning.py \
+  --config /workspace/chess/data/arena/config.json \
+  --report /workspace/chess/reports/structured-reasoning.json
+```
+
+The default run tests all four models with thinking off and medium effort, a
+96-token thinking budget and 512 total output tokens. It covers full legal enums,
+restricted candidates, one-choice literal grammar, integer indices, promotion,
+castling and en passant. It verifies final schema membership, legal selection,
+token usage and complete generation, including explicit thinking disablement with a zero
+thinking budget. When thinking is tested, the overall pass also requires some
+native reasoning to be observed for each model. Review private raw requests/responses and
+latencies before choosing defaults. Add `--efforts none low medium high` to
+exercise Horizon's distinct effort formats; other inspected templates are on/off.
+The supplied local Horizon GGUF produced visible reasoning in medium/high but
+not low in the smoke probe. Use `--efforts none medium high` when testing reasoning
+on that file. Zero budgets are translated to thinking off, because the pinned
+runtime's zero-budget prefill behavior did not reliably force closure.
+Use `--max-tokens 128` for a small-budget stress test. For unrestricted thinking,
+use `--reasoning-budget -1 --max-tokens 4096 --cases opening index`; the total cap
+in that command is chosen by the test, not enforced by the organizer. The probe never
+changes a tournament database or submits a chess action.
+
+The organizer imposes no prompt, output or reasoning token ceiling. Participants
+can set `max_tokens` and `reasoning_budget_tokens`, or leave them null. Null output
+uses the remaining serving context; null reasoning means unrestricted thinking.
+The game clock remains authoritative. Startup advertises supported efforts and
+the serving context. The SDK suggests answer headroom without enforcing it.
+The SDK starter requests short reasoning when supported; its participant guide
+is `~/ChessSDK/docs/reasoning.md`. On 13 October 2026, all four exact quantizations
+passed 128 bounded schema cases and six-ply pause/resume fixtures through the
+updated SDK-derived `~/chessEngine` harness. Horizon also passed its bounded
+cases after the closing-tag patch. See the participant guide for the observed
+unrestricted high-mode repetition failure: the parser patch cannot guarantee
+that a model finishes thinking. These are serving smoke tests on one A40, not
+playing-strength or A100 event-capacity results.
 
 In another shell, exercise the actual **trusted organizer example harness**:
 
@@ -83,7 +130,7 @@ The generated setup configuration caps adapter weights at **512 MiB** and total
 captured source at 768 MiB so a 512 MiB adapter can coexist with harness assets.
 `adapter_checkpoint` identifies the original training base independently from
 the organizer's local GGUF path. The existing intake still requires prescribed
-rank-31 tensors and approved dtypes/shapes; those parameters remain unpublished.
+rank-1-through-32 tensors and approved dtypes/shapes; those parameters remain unpublished.
 QLoRA training does not by itself make a PEFT safetensors adapter loadable by
 llama.cpp. Conversion, original-base revision matching, tensor support and
 real adapted inference must be verified for **each of the four architectures**.

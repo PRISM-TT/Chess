@@ -32,6 +32,12 @@ build_runtime() {
     fi
     git -C "$runtime_path" fetch --depth 1 origin "$runtime_revision"
     git -C "$runtime_path" checkout --detach "$runtime_revision"
+    local compatibility_patch="$ARENA_SOURCE/deploy/runpod/patches/k2-thinking-end-tags.patch"
+    if ! git -C "$runtime_path" apply --reverse --check "$compatibility_patch" >/dev/null 2>&1; then
+        git -C "$runtime_path" apply --check "$compatibility_patch"
+        git -C "$runtime_path" apply "$compatibility_patch"
+    fi
+    sha256sum "$compatibility_patch" > "$CHESS_ROOT/reports/$runtime_name-patch-sha256.txt"
     cmake -S "$runtime_path" -B "$runtime_path/build" -G Ninja \
         -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES:-80}" -DLLAMA_OPENSSL=ON \
         -DCMAKE_BUILD_TYPE=Release

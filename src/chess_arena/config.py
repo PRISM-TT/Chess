@@ -73,8 +73,10 @@ class Settings(Strict):
     max_plies: int | None = Field(default=None, ge=1)
     active_matches: int = Field(default=2, ge=1)
     active_sequences: int = Field(default=4, ge=1)
-    prompt_tokens: int = Field(default=2048, ge=1)
-    output_tokens: int = Field(default=128, ge=1)
+    # Legacy registry fields, retained for loading older development configs.
+    # Generation is bounded by participant controls, clocks and model context.
+    prompt_tokens: int | None = Field(default=None, ge=1)
+    output_tokens: int | None = Field(default=None, ge=1)
     message_bytes: int = Field(default=65536, ge=1024)
     startup_seconds: float = Field(default=15, gt=0)
     shutdown_seconds: float = Field(default=3, gt=0)
@@ -153,7 +155,7 @@ class Settings(Strict):
             )
         for check in (
             "a40_capacity",
-            "rank31",
+            "rank32",
             "two_bases",
             "shared_base",
             "pondering",

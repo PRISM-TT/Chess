@@ -19,6 +19,7 @@ from pathlib import Path
 import uvicorn
 
 from . import game
+from .inference import inference_capabilities
 from .store import uid
 
 
@@ -276,6 +277,11 @@ class ActiveGame:
 
     async def pause(self, reason):
         async with self.lock:
+            record = self.arena.get_game(self.game_id)
+            if record["status"] == "suspended":
+                return
+            if record["status"] != "running":
+                raise ValueError("Only a running game can be suspended")
             try:
                 # Stop both process trees first; cancellation then settles the authoritative clock.
                 for session in self.sessions.values():
@@ -349,10 +355,11 @@ class ActiveGame:
                         "harness_config": session.entry.get("harness_config", {}),
                         "limits": {
                             "message_bytes": settings.message_bytes,
-                            "output_tokens": settings.output_tokens,
+                            "output_tokens": None,
+                            "context_tokens": session.entry["model"]["context_tokens"],
                             "invalid_limit": settings.invalid_limit,
                         },
-                        "inference": {"transport": "http-unix", "path": "/v1/inference"},
+                        "inference": inference_capabilities(session.entry["model"]),
                     }
                 )
                 ready, _ = await asyncio.wait_for(session.read(), timeout=settings.startup_seconds)

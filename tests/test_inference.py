@@ -1,20 +1,31 @@
 import asyncio
 
+import chess
+import httpx
 import pytest
 from conftest import competition
 from pydantic import ValidationError
 
 from chess_arena import game
+from chess_arena.config import Model
 from chess_arena.inference import Gateway, Request, decode_move, selection_diagnostics
+from chess_arena.store import Transaction
 
 
 def request(record, **overrides):
+    controls = {"decoding": "uci", **overrides}
+    if "response_format" not in controls:
+        candidates = controls.get("candidates", [])
+        moves = candidates or sorted(m.uci() for m in chess.Board(
+            controls.get("target_fen") or game.board_of(record).fen()
+        ).legal_moves)
+        schema = {"type": "integer", "enum": list(range(len(candidates)))} if controls["decoding"] == "candidate_index" else {"type": "string", "enum": moves}
+        controls["response_format"] = {"type": "json_schema", "json_schema": {
+            "name": "chess_move_selection", "strict": True, "schema": schema,
+        }}
     return Request(
-        game_id=record["id"],
-        attempt_id=record["attempt_id"],
-        position_version=record["version"],
-        messages=[{"role": "user", "content": "Select one UCI move"}],
-        **overrides,
+        game_id=record["id"], attempt_id=record["attempt_id"], position_version=record["version"],
+        messages=[{"role": "user", "content": "Select one UCI move"}], **controls,
     )
 
 
@@ -321,3 +332,169 @@ def test_selection_diagnostics_do_not_change_or_invent_moves(output, mode, candi
     assert diagnostic["selected_move"] == decode_move(output, mode, candidates, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
     assert diagnostic["selection_status"] == ("valid" if reason in ("valid_selection", "valid_san_selection") else "invalid")
     assert diagnostic["output_truncated"] == (finish == "length")
+
+
+@pytest.mark.parametrize("mode", ["uci", "candidate_index"])
+async def test_illegal_candidate_rejected_before_inference_admission(arena, mode):
+    _, _, _, claim = competition(arena)
+    record = claim["game"]
+    gateway = Gateway(arena)
+    try:
+        with pytest.raises(ValueError, match="Candidate moves must be legal"):
+            gateway.submit(claim["credentials"][record["white"]], request(
+                record, decoding=mode, candidates=["e2e4", "g8f6"],
+            ))
+        assert not gateway.outstanding and not gateway.queues
+        assert not arena.get_game(record["id"])["moves"]
+    finally:
+        await gateway.close()
+
+
+def test_legal_move_outside_recorded_candidates_is_not_accepted_as_selection():
+    diagnostic = selection_diagnostics(
+        '"g1f3"', {"decoding": "uci", "candidates": ["e2e4"]}, "stop",
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    )
+    assert diagnostic["selected_move"] is None
+    assert diagnostic["selection_status"] == "invalid"
+    assert diagnostic["selection_reason"] == "selection_outside_candidates"
+
+
+@pytest.mark.parametrize("output,expected", [
+    ('<|channel>thought\nCompare e2e4 and d2d4.<channel|>"g1f3"', "g1f3"),
+    ('<|channel>thought\nConsider e2e4, still thinking', None),
+    ('<|channel>thought\nCompare e2e4.<channel|>"g1f3"<channel|>', "g1f3"),
+])
+def test_gemma_thought_channel_cannot_be_selected_as_final_move(output, expected):
+    assert decode_move(output) == expected
+
+
+@pytest.mark.parametrize("budget", [-1, True, 1.5, "8"])
+def test_reasoning_budget_requires_nonnegative_integer(budget):
+    with pytest.raises(ValidationError):
+        Request(game_id="g", attempt_id="a", position_version=0,
+                messages=[{"role": "user", "content": "Choose"}], reasoning_budget_tokens=budget)
+
+
+async def test_repeated_cancel_waits_for_cleanup_before_replacement(arena):
+    _, _, _, claim = competition(arena)
+    record = claim["game"]
+    token = claim["credentials"][record["white"]]
+    started, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def delayed(_):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await release.wait()
+
+    gateway = Gateway(arena)
+    gateway.generate = delayed
+    await gateway.start()
+    try:
+        rid = gateway.submit(token, request(record))
+        await started.wait()
+        first = asyncio.create_task(gateway.cancel(rid))
+        await cleaning.wait()
+        second = asyncio.create_task(gateway.cancel(rid))
+        await asyncio.sleep(0)
+        assert not second.done()
+        release.set()
+        await asyncio.gather(first, second)
+        assert not gateway.outstanding
+        replacement = gateway.submit(token, request(record))
+        await gateway.cancel(replacement)
+    finally:
+        release.set()
+        await gateway.close()
+
+
+async def test_closed_game_cleanup_cancels_live_requests_without_reading_history(arena, monkeypatch):
+    _, _, tree, first = competition(arena, 4)
+    match = next(
+        m for m in tree["matches"]
+        if m["status"] == "ready" and m["id"] != first["game"]["match_id"]
+    )
+    second = arena.claim(tree["id"], match["id"], "second-worker")
+    arena.start(second["game"]["id"], "second-worker")
+    gateway = Gateway(arena)
+    started = asyncio.Event()
+
+    async def delayed(_):
+        started.set()
+        await asyncio.Event().wait()
+
+    gateway.generate = delayed
+    await gateway.start()
+    try:
+        moving = first["game"]["white"]
+        running = gateway.submit(first["credentials"][moving], request(first["game"]))
+        await asyncio.wait_for(started.wait(), 1)
+        # Keep the second owner's request queued while the first is running.
+        arena.settings.active_sequences = 1
+        pondering = first["game"]["black"]
+        queued = gateway.submit(first["credentials"][pondering], request(first["game"]))
+        other = second["game"]["white"]
+        unaffected = gateway.submit(second["credentials"][other], request(second["game"]))
+        with arena.store.transaction() as tx:
+            record = tx.get("game", first["game"]["id"])
+            game.suspend(record, arena.now(), "test")
+            tx.put("game", record["id"], record)
+            for i in range(100):
+                tx.put("inference", f"historical-{i}", {"status": "completed", "game": "past"})
+
+        def no_history_scan(self, kind):
+            raise AssertionError(f"Cancellation scanned historical {kind} records")
+
+        monkeypatch.setattr(Transaction, "all", no_history_scan)
+        await gateway.cancel_closed_games("admission_closed")
+        assert gateway.read(first["credentials"][moving], running)["status"] == "cancelled"
+        assert gateway.read(first["credentials"][pondering], queued)["status"] == "cancelled"
+        assert gateway.read(second["credentials"][other], unaffected)["status"] != "cancelled"
+        await gateway.cancel_game("past", "already_closed")
+        await gateway.cancel_closed_games("admission_closed")
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.parametrize("stalled_path", ["/v1/chat/completions", "/lora-adapters"])
+async def test_warm_up_deadline_covers_generation_and_adapter_routing(arena, stalled_path):
+    arena.settings.startup_seconds = 0.03
+    model = Model(
+        checkpoint="test", revision="test", tokenizer_revision="test", served_name="test",
+        backend="llamacpp", url="http://worker", llama_adapters={"team": {
+            "slot": 0, "source_digest": "b" * 64, "path": "/artifacts/team.gguf",
+            "sha256": "c" * 64,
+        }},
+    )
+    arena.settings.models["test"] = model
+    adapter = {"served_name": "team", "digest": "b" * 64} if stalled_path == "/lora-adapters" else None
+    cancelled = asyncio.Event()
+
+    async def stalled(incoming):
+        assert incoming.url.path == stalled_path
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    gateway = Gateway(arena)
+    await gateway.client.aclose()
+    gateway.client = httpx.AsyncClient(transport=httpx.MockTransport(stalled))
+    try:
+        task = asyncio.create_task(gateway.warm({
+            "model_id": "test", "model": model.model_dump(), "adapter": adapter,
+        }))
+        try:
+            done, _ = await asyncio.wait({task}, timeout=0.5)
+            assert task in done, "Warm-up ignored the configured startup deadline"
+            with pytest.raises(TimeoutError):
+                await task
+            assert cancelled.is_set()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    finally:
+        await gateway.close()

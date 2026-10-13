@@ -83,3 +83,61 @@ def test_capacity_reduction_stops_admissions_without_changing_frozen_policy(aren
         arena.claim(tree["id"], other["id"], "another-worker")
     assert arena.get_game(claim["game"]["id"])["status"] == "running"
     assert tree["policy"] == arena.settings.digest
+
+
+@pytest.mark.parametrize("action_id", [None, "", [], "x" * 129])
+def test_malformed_off_turn_receipts_cannot_forfeit_a_later_turn(arena, action_id):
+    _, _, _, claim = competition(arena)
+    gid = claim["game"]["id"]
+    with arena.store.transaction() as tx:
+        record = tx.get("game", gid)
+        record["require_evidence"] = False
+        tx.put("game", gid, record)
+    arena.test_clock[0] = 101
+    white = {
+        "game_id": gid, "attempt_id": record["attempt_id"], "position_version": 0,
+        "action_id": "white", "action": "move", "uci": "e2e4",
+    }
+    assert arena.action(gid, record["white"], white)["accepted"]
+    black = white | {"position_version": 1, "action_id": action_id, "uci": "e7e5"}
+    for _ in range(arena.settings.invalid_limit):
+        response = arena.action(
+            gid, record["black"], black, received_at=100.5,
+            received_version=1, received_side="white",
+        )
+        assert response["reason"] == "not_your_turn_at_receipt"
+    current = arena.get_game(gid)
+    assert current["invalid"]["black"] == 0
+    assert current["status"] == "running" and current["moves"] == ["e2e4"]
+    # Malformed IDs on a valid, timely turn still count toward correction limits.
+    assert arena.action(gid, record["black"], black)["reason"] == "invalid_action_id"
+    assert arena.get_game(gid)["invalid"]["black"] == 1
+
+
+@pytest.mark.parametrize("boundary", ["wrong_attempt", "stale_at_receipt", "stale_position", "before_turn_boundary"])
+def test_invalid_action_ids_respect_identity_position_and_time(arena, boundary):
+    _, _, _, claim = competition(arena)
+    gid = claim["game"]["id"]
+    with arena.store.transaction() as tx:
+        record = tx.get("game", gid)
+        record["require_evidence"] = False
+        tx.put("game", gid, record)
+    arena.test_clock[0] = 101
+    white = {
+        "game_id": gid, "attempt_id": record["attempt_id"], "position_version": 0,
+        "action_id": "white", "action": "move", "uci": "e2e4",
+    }
+    assert arena.action(gid, record["white"], white)["accepted"]
+    black = white | {"position_version": 1, "uci": "e7e5"}
+    del black["action_id"]
+    received = {}
+    if boundary == "wrong_attempt":
+        black["attempt_id"] = "old"
+    elif boundary == "stale_at_receipt":
+        received["received_version"] = 0
+    elif boundary == "stale_position":
+        black["position_version"] = 0
+    else:
+        received["received_at"] = 100.5
+    assert arena.action(gid, record["black"], black, **received)["reason"] == boundary
+    assert arena.get_game(gid)["invalid"]["black"] == 0

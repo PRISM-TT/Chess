@@ -90,7 +90,12 @@ class Starter:
                     request_id = client.submit(
                         observation,
                         messages,
-                        max_tokens=min(128, initial["limits"]["output_tokens"]),
+                        decoding="uci",
+                        response_format={"type": "json_schema", "json_schema": {
+                            "name": "chess_move_selection", "strict": True,
+                            "schema": {"type": "string", "enum": observation["legal_moves"]},
+                        }},
+                        max_tokens=min(128, initial["limits"].get("output_tokens") or 128),
                         temperature=0,
                     )
                     while True:

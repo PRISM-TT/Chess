@@ -20,3 +20,11 @@ def test_infrastructure_input_and_harness_failures_are_separate():
     assert report["input_failures"] == ["input"]
     assert report["harness_forfeits"] == report["harness_diagnostics"] == ["g"]
     assert report["invalid_actions"] == 1
+
+
+def test_timeout_after_callback_exception_is_flagged_as_a_harness_stall():
+    report = rehearsal_diagnostics({"games": [{"id": "stalled", "status": "ended",
+        "reason": "timeout", "harness_diagnostics": {"e": {"exit_code": 0,
+        "stderr": "Traceback\nTimeoutError: Inference budget expired"}}}], "inference": []})
+    assert report["harness_timeout_stalls"] == ["stalled"]
+    assert not report["organizer_failures"]

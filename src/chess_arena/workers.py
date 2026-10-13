@@ -1,4 +1,4 @@
-"""Launch pinned, organizer-owned INT4 vLLM workers with registered rank-31 adapters."""
+"""Launch pinned, organizer-owned INT4 vLLM workers with registered rank-32 adapters."""
 
 import importlib.metadata
 import sys
@@ -15,8 +15,11 @@ def llama_worker_command(settings, model_id, binary):
     rehearsals and the official release checks have been updated and approved.
     """
     model = settings.models[model_id]
-    if model.backend != "llamacpp" or model.quantization != "Q4_K_M":
-        raise ValueError("This launcher requires the approved llama.cpp GGUF backend")
+    precisions = {"Q4_K_M": 4, "F16": 16, "BF16": 16}
+    if model.backend != "llamacpp" or precisions.get(model.quantization) != model.weight_bits:
+        raise ValueError("This launcher requires a supported GGUF precision with matching weight bits")
+    if settings.mode != "development" and model.quantization != "Q4_K_M":
+        raise ValueError("Unquantized GGUF workers are development-only")
     endpoint = urlparse(model.url)
     if endpoint.scheme != "http" or endpoint.hostname not in ("127.0.0.1", "localhost"):
         raise ValueError("Model workers must bind the evaluation host's loopback interface")

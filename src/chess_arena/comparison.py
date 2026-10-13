@@ -11,6 +11,7 @@ import httpx
 
 from . import game
 from .config import Clock
+from .inference import inference_capabilities
 from .runner import Session
 from .store import token_hash, uid
 
@@ -82,9 +83,10 @@ async def run_comparison(app, *, harness_path, stockfish_url, stockfish_token,
                 "attempt_id": record["attempt_id"], "entry_id": entry["id"], "colour": colour,
                 "harness_config": entry["harness_config"], "limits": {
                     "message_bytes": arena.settings.message_bytes,
-                    "output_tokens": arena.settings.output_tokens,
+                    "output_tokens": None,
+                    "context_tokens": entry["model"]["context_tokens"],
                     "invalid_limit": arena.settings.invalid_limit,
-                }, "inference": {"transport": "http-unix", "path": "/v1/inference"},
+                }, "inference": inference_capabilities(entry["model"]),
             })
             ready, _ = await asyncio.wait_for(harness.read(), arena.settings.startup_seconds)
             if ready != {"type": "ready", "protocol": "chess.v1"}:

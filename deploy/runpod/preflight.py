@@ -9,7 +9,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from chess_arena.config import Settings
-from chess_arena.inference import Gateway, Request, selection_diagnostics
+from chess_arena.inference import (
+    Gateway,
+    Request,
+    response_controls,
+    selection_diagnostics,
+)
 from chess_arena.workers import llama_worker_command
 
 
@@ -19,8 +24,15 @@ async def probe(gateway, settings, model_id, adapter=None):
         game_id="organizer-preflight", attempt_id="organizer-preflight", position_version=0,
         messages=[{"role": "user", "content": "Select index 0 from this list: 0=e2e4. Reply with exactly 0, no explanation."}],
         max_tokens=64, temperature=0, decoding="candidate_index", candidates=["e2e4"], reasoning_effort="none",
+        response_format={"type": "json_schema", "json_schema": {
+            "name": "preflight", "strict": True, "schema": {"type": "integer", "enum": [0]},
+        }},
     )
     trace = {"model_id": model_id, "model": model.model_dump(), "adapter": adapter, "request": request.model_dump(), "target_fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"}
+    trace["output_schema"] = request.response_format["json_schema"]["schema"]
+    trace["generation_constraints"] = response_controls(request.response_format, model.backend)
+    trace["effective_reasoning_effort"] = "none"
+    trace["effective_reasoning_budget_tokens"] = 0
     started = time.monotonic()
     result = await gateway.generate(trace)
     output, usage, finish = result
@@ -43,7 +55,9 @@ async def check(settings, binary):
                 props = response.json()
                 if Path(props["model_path"]).resolve() != Path(model.checkpoint).resolve() or props["model_alias"] != model.served_name:
                     raise ValueError("Running worker base differs from the frozen registry")
-                if not re.fullmatch(r"[0-9a-f]{40}", model.runtime_version or "") or not str(props.get("build_info", "")).endswith(model.runtime_version[:7]):
+                revision = (model.runtime_version or "").removesuffix("+k2-end-tags-v1")
+                commit = re.search(r"(?:^|[- ])([0-9a-f]{7,40})$", str(props.get("build_info", "")))
+                if not re.fullmatch(r"[0-9a-f]{40}", revision) or not commit or not revision.startswith(commit[1]):
                     raise ValueError("Running llama.cpp build differs from the pinned source revision")
                 record["worker"] = {key: props.get(key) for key in ("model_path", "model_alias", "total_slots", "build_info")}
                 record["base"] = await probe(gateway, settings, name)

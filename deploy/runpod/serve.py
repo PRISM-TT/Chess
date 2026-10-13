@@ -39,8 +39,8 @@ def config(root, manifest, gpu_count=1):
         max_plies=None,
         active_matches=2 if gpu_count == 1 else 8,
         active_sequences=4 if gpu_count == 1 else 16,
-        prompt_tokens=2048,
-        output_tokens=512,
+        prompt_tokens=None,
+        output_tokens=None,
         adapter_max_bytes=512 * 1024 * 1024,
         source_max_bytes=768 * 1024 * 1024,
         adapter_dtype=None,
@@ -62,7 +62,7 @@ def config(root, manifest, gpu_count=1):
             "quantization": "Q4_K_M",
             "weight_bits": 4,
             "context_tokens": 4096,
-            "runtime_version": "097cf33d9499b1eade67d51e16d7c75427e7b267",
+            "runtime_version": "097cf33d9499b1eade67d51e16d7c75427e7b267+k2-end-tags-v1",
             "max_sequences": 4,
         }
     return value

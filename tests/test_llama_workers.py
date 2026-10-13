@@ -72,3 +72,19 @@ def test_llama_worker_rejects_changed_base_outside_paths_and_oversize(tmp_path):
     base.write_bytes(b"GGUFchanged")
     with pytest.raises(ValueError, match="Base GGUF differs"):
         llama_worker_command(settings, "horizon", "/runtime/llama-server")
+
+
+def test_unquantized_development_worker_retains_registered_lora(tmp_path):
+    settings, _, adapter = fixture(tmp_path)
+    model = settings.models["horizon"]
+    model.quantization = "BF16"
+    model.weight_bits = 16
+    command = llama_worker_command(settings, "horizon", "/runtime/llama-server")
+    assert command[-2:] == ["--lora", str(adapter)]
+    model.weight_bits = 4
+    with pytest.raises(ValueError, match="matching weight bits"):
+        llama_worker_command(settings, "horizon", "/runtime/llama-server")
+    model.weight_bits = 16
+    settings.mode = "official"
+    with pytest.raises(ValueError, match="development-only"):
+        llama_worker_command(settings, "horizon", "/runtime/llama-server")
