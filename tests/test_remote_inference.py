@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -6,7 +7,8 @@ from test_dedicated_manager import TOKEN, fixture
 
 from chess_arena.config import RemoteInference, Settings
 from chess_arena.inference import Gateway, Request
-from chess_arena.runpod_manager import create_manager_app
+from chess_arena.remote import RemoteClient
+from chess_arena.runpod_manager import NativeDriver, create_manager_app
 
 
 async def test_gateway_routes_tokenization_and_generation_to_attempt_owner(arena, tmp_path, monkeypatch):
@@ -66,3 +68,42 @@ def test_remote_config_requires_ssh_loopback_and_tokens_are_not_snapshotted(monk
     assert not any("shared-LoRA" in e or "A40" in e or "a40_capacity" in e for e in errors)
     assert any("four_largest_workers" in e for e in errors)
     assert any("GPU profile digest" in e for e in errors)
+
+
+async def test_control_and_worker_calls_survive_a_server_closing_reused_connections(tmp_path, monkeypatch):
+    connections = []
+
+    async def serve(reader, writer):
+        connections.append(writer)
+        try:
+            headers = await reader.readuntil(b"\r\n\r\n")
+            size = next((int(line.split(b":", 1)[1]) for line in headers.split(b"\r\n")
+                         if line.lower().startswith(b"content-length:")), 0)
+            await reader.readexactly(size)
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}")
+            await writer.drain()
+            # A runtime may close an idle connection on its next request. Replaying a
+            # generation is unsafe, so clients must use a fresh connection instead.
+            await reader.read(1)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setenv("CHESS_RUNPOD_TOKEN", TOKEN)
+    remote = RemoteClient(Settings(remote_inference=RemoteInference(manager_url=f"http://127.0.0.1:{port}")))
+    config, _, _ = fixture(tmp_path)
+    driver = NativeDriver(config)
+    worker = SimpleNamespace(port=port, handle="test-worker", process=SimpleNamespace(returncode=None))
+    try:
+        assert await remote.control("GET", "/v1/status") == {}
+        assert await remote.control("GET", "/v1/status") == {}
+        assert await driver.call(worker, "/tokenize", {"content": "one"}) == {}
+        assert await driver.call(worker, "/tokenize", {"content": "two"}) == {}
+        assert len(connections) == 4
+    finally:
+        await remote.close()
+        await driver.close()
+        server.close()
+        await server.wait_closed()

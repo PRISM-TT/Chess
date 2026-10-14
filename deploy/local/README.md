@@ -1,4 +1,4 @@
-# Linux organizer host
+# Local organizer host (Linux or Mac testing)
 
 This host runs the arena and participant Docker containers. RunPod stores base
 GGUFs and executes dedicated inference processes. Keep the same organizer repo
@@ -6,8 +6,8 @@ revision on both hosts; no participant SDK API changes are needed.
 
 ## Setup
 
-Use x86_64 Linux with Python 3.11+, Docker Engine, full SSH and hardware
-virtualization. On Ubuntu, install `git python3-venv docker.io openssh-client curl
+Final evaluation uses x86_64 Linux with Python 3.12, Docker Engine, full SSH and hardware
+virtualization. On Ubuntu, install `git docker.io openssh-client curl
 ripgrep qemu-kvm libvirt-daemon-system virtinst cloud-image-utils`. The organizer
 user needs access to the local Docker daemon and `qemu:///system`; start libvirt's
 default NAT network if it is inactive.
@@ -26,7 +26,8 @@ Dockerfile tag and its reviewed immutable reference, for example
 bash deploy/local/setup.sh
 ```
 
-Setup creates a local Python environment and clean pinned CPU converter checkout,
+Setup bootstraps pinned uv 0.11.28, syncs the committed `uv.lock` (including the
+local CPU converter dependencies), creates a local Python environment and clean pinned CPU converter checkout,
 and provisions/reuses an Ubuntu 24.04 libvirt VM called `chess-builder`. Its cloud
 image checksum is recorded and verified. VM defaults are 2 CPUs, 4 GiB RAM and a
 40 GiB disk, configurable with `CHESS_BUILDER_CPUS`, `CHESS_BUILDER_MEMORY_MB` and
@@ -43,6 +44,32 @@ before builds. Do not run provisioning/preloading during measured evaluation.
 Setup adds a builder-only SSH Include to the organizer's configuration and retains
 its previous contents. Set `CHESS_BUILDER_URL=ssh://builder@chess-builder`. The
 runtime uses the local daemon: leave `DOCKER_HOST` unset.
+
+## Mac rehearsal
+
+The same setup script supports macOS for testing. Keep Docker Desktop running;
+setup provisions a separate Colima builder VM (`chess-builder`) with host mounts
+and SSH-agent forwarding disabled. Its preloaded parent images are pinned by
+`CHESS_BUILDER_BASE_IMAGES`, and new guest egress is blocked before builds.
+Docker Desktop remains the runtime daemon and its active context is preserved.
+
+Docker Desktop cannot use a bind-mounted Mac-native Unix socket. Setup builds a
+trusted gateway relay image. The arena creates a private Linux volume containing
+a Unix socket; network-isolated harnesses mount it read-only. The trusted relay
+forwards only authenticated `/v1/inference` operations to a loopback-only Mac
+listener. It receives neither RunPod credentials nor a Docker socket. Native
+local development harnesses retain their direct Mac Unix socket.
+
+After setup, source `data/local/builder.env`. It selects the isolated builder
+endpoint and the immutable relay image. `Settings.load` applies that relay image
+only on macOS. Linux setup uses the direct Unix socket and libvirt builder; the
+Mac environment file is not the Linux deployment configuration.
+
+Use `CHESS_PYTHON` to override the default Python 3.12 interpreter. uv can download
+it during setup. Runtime commands use `run.sh` with `--no-sync --offline`, so
+match execution never resolves or installs packages.
+`CHESS_RUNPOD_SSH_PORT` and `CHESS_RUNPOD_SSH_KEY` allow `tunnel.sh` to use a full-SSH
+`user@host` directly without editing global SSH configuration.
 
 ## Connect RunPod
 
@@ -78,7 +105,7 @@ After publishing `adapter_checkpoint` and its exact `adapter_revision` for each
 approved model, download **configuration only** for offline conversion:
 
 ```sh
-data/local/venv/bin/python deploy/local/download_configs.py \
+bash deploy/local/run.sh python deploy/local/download_configs.py \
   --config "$CHESS_CONFIG" --output data/local/base-configs
 ```
 
@@ -99,7 +126,7 @@ to resume completed stages. A passed report without human provenance review stay
 Start the arena separately:
 
 ```sh
-data/local/venv/bin/chess-arena --config "$CHESS_CONFIG" serve
+bash deploy/local/run.sh chess-arena --config "$CHESS_CONFIG" serve
 ```
 
 Use the existing operator console to create and run tournaments. Review capacity
@@ -111,8 +138,20 @@ Write four validated Docker entry IDs as a JSON list. The rehearsal reads those
 frozen entries and creates a fresh private development database; it does not
 modify the source tournament. Images must already be loaded locally.
 
+For internal testing, a development configuration can create fixtures from four
+passed intake execution reports without granting human provenance approval:
+
 ```sh
-data/local/venv/bin/python deploy/local/rehearse.py --config "$CHESS_CONFIG" \
+bash deploy/local/run.sh python deploy/local/create_fixture_entries.py \
+  --config "$CHESS_CONFIG" --intake-report reports/intake.json \
+  --output fixture-entries.json
+```
+
+These entries retain the captured images, adapters and harness configuration and
+are marked development-only. Official tournaments cannot admit them.
+
+```sh
+bash deploy/local/run.sh python deploy/local/rehearse.py --config "$CHESS_CONFIG" \
   --entries fixture-entries.json --report reports/dedicated-capacity.json \
   --require-largest-model gemma --max-plies 0
 ```
@@ -124,3 +163,5 @@ samples, and include worker loading and inference timings. Six-ply runs are smok
 checks only. Use candidate validation for cancellation and pause/resume; exercise
 connection/worker loss and full contexts before approving the profile. Nothing
 automatically marks a profile rehearsed or grants official eligibility.
+An unexpected suspension ends the rehearsal with a failed report so an operator
+can inspect transport and barrier evidence before retrying.

@@ -56,7 +56,7 @@ def main():
     app = create_app(settings, token)
     arena = app.state.arena
     for index, entry in enumerate(entries):
-        team = arena.create_team(f"Private capacity fixture {index + 1}")
+        team = arena.create_team(entry.get("harness_config", {}).get("team_name") or f"Private capacity fixture {index + 1}")
         entry.update(team_id=team["id"], config_digest=settings.digest, development=True)
         with arena.store.transaction() as tx:
             tx.put("entry", entry["id"], entry)
@@ -77,16 +77,23 @@ def main():
             state = client.get("/v1/operator/state", headers=headers).json()
             tournament = next(t for t in state["tournaments"] if t["id"] == tree["id"])
             peak_matches = max(peak_matches, sum(g["status"] == "running" for g in state["games"]))
-            status = manager.get("/v1/status")
-            status.raise_for_status()
-            peak_workers = max(peak_workers, status.json()["active_workers"])
-            if time.monotonic() >= next_sample:
-                response = manager.get("/v1/telemetry")
-                response.raise_for_status()
-                telemetry.append(response.json())
-                next_sample = time.monotonic() + 1
+            try:
+                status = manager.get("/v1/status")
+                status.raise_for_status()
+                peak_workers = max(peak_workers, status.json()["active_workers"])
+                if time.monotonic() >= next_sample:
+                    response = manager.get("/v1/telemetry")
+                    response.raise_for_status()
+                    telemetry.append(response.json())
+                    next_sample = time.monotonic() + 1
+            except httpx.HTTPError as exc:
+                failure = "RunPod monitoring unavailable: " + type(exc).__name__
+                break
             if any(m["status"] == "held" for m in tournament["matches"]):
                 failure = "Infrastructure attempt held"
+                break
+            if any(g["status"] == "suspended" for g in state["games"]):
+                failure = "Unexpected game suspension; operator recovery required"
                 break
             if tournament["status"] == "completed":
                 break

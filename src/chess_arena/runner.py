@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import signal
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -58,7 +59,8 @@ def docker_command(image, name, socket_dir, token, settings):
         "--ipc=none",
         f"--tmpfs=/tmp:rw,noexec,nosuid,nodev,size={settings.workspace_mb}m,mode=1777",
         "--mount",
-        f"type=bind,src={socket_dir},dst=/run/inference,readonly",
+        (f"type=volume,src={socket_dir.removeprefix('volume:')},dst=/run/inference,readonly"
+         if socket_dir.startswith("volume:") else f"type=bind,src={socket_dir},dst=/run/inference,readonly"),
         "--log-driver=none",
         "-e",
         "CHESS_INFERENCE_SOCKET=/run/inference/gateway.sock",
@@ -69,13 +71,14 @@ def docker_command(image, name, socket_dir, token, settings):
 
 
 class Session:
-    def __init__(self, arena, entry, token, socket_dir):
+    def __init__(self, arena, entry, token, socket_dir, socket_volume=None):
         self.arena, self.entry, self.token, self.socket_dir = arena, entry, token, socket_dir
         self.name = uid("harness")
         self.process = None
         self.logs = bytearray()
         self.log_task = None
         self.paused = False
+        self.socket_volume = socket_volume
 
     async def start(self):
         settings = self.arena.settings
@@ -85,7 +88,8 @@ class Session:
             raise ValueError("Official execution requires Docker isolation")
         if docker:
             command = docker_command(
-                self.entry["image_digest"], self.name, self.socket_dir, self.token, settings
+                self.entry["image_digest"], self.name,
+                f"volume:{self.socket_volume}" if self.socket_volume else self.socket_dir, self.token, settings
             )
             env = os.environ.copy()
         else:
@@ -224,7 +228,12 @@ class ActiveGame:
                 except RemoteLost:
                     self.arena.invalidate(self.game_id, "remote_worker_lost")
                     return
-                except httpx.HTTPError:
+                except httpx.HTTPError as exc:
+                    logging.getLogger(__name__).warning(
+                        "RunPod lease renewal failed game=%s error=%s status=%s",
+                        self.game_id, type(exc).__name__,
+                        exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
+                    )
                     if self.arena.get_game(self.game_id)["status"] == "running":
                         # Local clocks/harnesses stop immediately. Remote workers stop at lease expiry
                         # if the tunnel cannot carry the cancellation/suspension barrier.
@@ -371,7 +380,14 @@ class ActiveGame:
         settings = self.arena.settings
         self.lease_task = asyncio.create_task(self.renew_lease())
         try:
-            await self.gateway.prepare_game(self.claim["game"], [s.entry for s in self.sessions.values()])
+            pair = await self.gateway.prepare_game(self.claim["game"], [s.entry for s in self.sessions.values()])
+            if pair:
+                with self.arena.store.transaction() as tx:
+                    record = tx.get("game", self.game_id)
+                    record["remote_workers"] = {key: pair[key] for key in (
+                        "attempt_id", "profile_digest", "loading_seconds", "rehearsed")}
+                    record["remote_workers"]["count"] = len(pair["workers"])
+                    tx.put("game", self.game_id, record)
             for entry, session in self.sessions.items():
                 await self.gateway.warm_for_game(session.entry, self.game_id)
                 if session.entry["harness"] == "docker":
@@ -481,27 +497,37 @@ class ActiveGame:
             with contextlib.suppress(ValueError):
                 self.arena.invalidate(self.game_id, "runner_infrastructure:" + type(exc).__name__)
         finally:
-            self.lease_task.cancel()
-            await asyncio.gather(self.lease_task, return_exceptions=True)
-            with contextlib.suppress(Exception):
-                await self.gateway.cancel_game(self.game_id, "runner_closed")
-            for task in self.reader_tasks:
-                task.cancel()
-            await asyncio.gather(*self.reader_tasks, return_exceptions=True)
-            for session in self.sessions.values():
-                await session.close()
-            with contextlib.suppress(Exception):
-                await self.gateway.release_game(self.game_id)
-            with self.arena.store.transaction() as tx:
-                record = tx.get("game", self.game_id)
-                record["harness_diagnostics"] = {
-                    entry: {
-                        "stderr": session.logs.decode("utf-8", errors="replace"),
-                        "exit_code": session.process.returncode if session.process else None,
-                    }
-                    for entry, session in self.sessions.items()
+            cleanup = asyncio.create_task(self.cleanup())
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                # Shutdown can race with an already accepted result and cancel this
+                # task while it is closing harnesses. Complete paired cleanup first.
+                await cleanup
+                raise
+
+    async def cleanup(self):
+        self.lease_task.cancel()
+        await asyncio.gather(self.lease_task, return_exceptions=True)
+        with contextlib.suppress(Exception):
+            await self.gateway.cancel_game(self.game_id, "runner_closed")
+        for task in self.reader_tasks:
+            task.cancel()
+        await asyncio.gather(*self.reader_tasks, return_exceptions=True)
+        for session in self.sessions.values():
+            await session.close()
+        with contextlib.suppress(Exception):
+            await self.gateway.release_game(self.game_id)
+        with self.arena.store.transaction() as tx:
+            record = tx.get("game", self.game_id)
+            record["harness_diagnostics"] = {
+                entry: {
+                    "stderr": session.logs.decode("utf-8", errors="replace"),
+                    "exit_code": session.process.returncode if session.process else None,
                 }
-                tx.put("game", self.game_id, record)
+                for entry, session in self.sessions.items()
+            }
+            tx.put("game", self.game_id, record)
 
 
 class Runner:
@@ -511,6 +537,8 @@ class Runner:
         self.socket_server, self.socket_task = None, None
         self.socket_dir = None
         self.failure_tasks = set()
+        self.socket_volume = self.bridge_name = None
+        self.bridge_server = self.bridge_task = None
         self.gateway.on_service_failure = self.service_failure
 
     def service_failure(self, game_id):
@@ -567,11 +595,62 @@ class Runner:
         for _ in range(200):
             if self.socket_server.started:
                 Path(path).chmod(0o666)
+                if self.arena.settings.docker_gateway_bridge_image:
+                    await self.start_docker_bridge()
                 return
             if self.socket_task.done():
                 raise RuntimeError("Inference socket server failed")
             await asyncio.sleep(0.01)
         raise RuntimeError("Inference socket startup timed out")
+
+    async def docker(self, *arguments):
+        process = await asyncio.create_subprocess_exec("docker", *arguments, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        output, error = await asyncio.wait_for(process.communicate(), timeout=30)
+        if process.returncode:
+            raise RuntimeError("Docker gateway operation failed: " + error.decode()[:256])
+        return output.decode().strip()
+
+    async def start_docker_bridge(self):
+        from .api import gateway_app
+
+        with self.arena.store.transaction() as tx:
+            stale = tx.all("gateway_bridge")
+        for old in stale:
+            with contextlib.suppress(Exception):
+                await self.docker("rm", "--force", old["container"])
+            with contextlib.suppress(Exception):
+                await self.docker("volume", "rm", old["volume"])
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(128)
+        port = listener.getsockname()[1]
+        self.bridge_server = uvicorn.Server(uvicorn.Config(gateway_app(self.arena, self.gateway), lifespan="off", log_level="warning", access_log=False))
+        self.bridge_task = asyncio.create_task(self.bridge_server.serve(sockets=[listener]))
+        for _ in range(200):
+            if self.bridge_server.started:
+                break
+            if self.bridge_task.done():
+                raise RuntimeError("Mac TCP gateway startup failed")
+            await asyncio.sleep(0.01)
+        else:
+            raise TimeoutError("Mac TCP gateway startup timed out")
+        self.socket_volume, self.bridge_name = uid("chess-gw"), uid("chess-bridge")
+        with self.arena.store.transaction() as tx:
+            tx.put("gateway_bridge", "current", {"container": self.bridge_name, "volume": self.socket_volume})
+        await self.docker("volume", "create", self.socket_volume)
+        await self.docker("run", "--detach", "--name", self.bridge_name, "--read-only", "--cap-drop=ALL",
+                          "--security-opt=no-new-privileges:true", "--memory=96m", "--cpus=0.25",
+                          "--pids-limit=64", "--log-driver=none", "--mount",
+                          f"type=volume,src={self.socket_volume},dst=/run/inference",
+                          "-e", f"CHESS_GATEWAY_PORT={port}", self.arena.settings.docker_gateway_bridge_image)
+        for _ in range(100):
+            try:
+                await self.docker("exec", self.bridge_name, "python", "-c",
+                                  "import os; assert os.path.exists('/run/inference/gateway.sock')")
+                return
+            except RuntimeError:
+                await asyncio.sleep(0.1)
+        raise TimeoutError("Linux gateway socket bridge startup failed")
 
     def run_tournament(self, tournament_id):
         if tournament_id in self.controllers and not self.controllers[tournament_id].done():
@@ -594,7 +673,7 @@ class Runner:
                 with self.arena.store.transaction() as tx:
                     entries = {e: tx.get("entry", e) for e in claim["credentials"]}
                 sessions = {
-                    e: Session(self.arena, entries[e], token, self.socket_dir)
+                    e: Session(self.arena, entries[e], token, self.socket_dir, self.socket_volume)
                     for e, token in claim["credentials"].items()
                 }
                 active = ActiveGame(self.arena, self.gateway, claim, sessions)
@@ -623,6 +702,15 @@ class Runner:
         if self.socket_server:
             self.socket_server.should_exit = True
             await self.socket_task
+        if self.bridge_name:
+            with contextlib.suppress(Exception):
+                await self.docker("rm", "--force", self.bridge_name)
+        if self.socket_volume:
+            with contextlib.suppress(Exception):
+                await self.docker("volume", "rm", self.socket_volume)
+        if self.bridge_server:
+            self.bridge_server.should_exit = True
+            await self.bridge_task
         if self.socket_dir:
             import shutil
 

@@ -6,22 +6,21 @@ The working development service includes authoritative chess games, normal clock
 
 ## Run locally
 
-Python 3.11+ on macOS or Linux:
+Install uv 0.11.28. The project defaults to Python 3.12 on macOS or Linux;
+uv creates the environment from the committed `uv.lock`:
 
 ```sh
 cd ~/Chess
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.lock
-.venv/bin/pip install --no-deps -e .
-.venv/bin/chess-arena --config config/development.json serve
+uv sync --locked --extra dev
+uv run --locked chess-arena --config config/development.json serve
 ```
 
-Open <http://127.0.0.1:8000>. Retrieve the generated operator credential with `.venv/bin/chess-arena token`. It lives in `data/operator-token` with owner-only permissions; the browser holds it in memory. `CHESS_OPERATOR_TOKEN` can supply a deployment secret instead.
+Open <http://127.0.0.1:8000>. Retrieve the generated operator credential with `uv run --locked chess-arena token`. It lives in `data/operator-token` with owner-only permissions; the browser holds it in memory. `CHESS_OPERATOR_TOKEN` can supply a deployment secret instead.
 
 To run a complete internal four-entry rehearsal:
 
 ```sh
-.venv/bin/chess-arena demo --teams 4 --run
+uv run --locked chess-arena demo --teams 4 --run
 ```
 
 The mock model chooses deterministic legal moves solely for organizer tests. The controller always validates the harness action and never supplies a fallback move. These internal processes run without container isolation and are excluded from official entries.
@@ -50,8 +49,8 @@ The SDK starter explicitly sends a strict legal-move enum through `response_form
 In another terminal:
 
 ```sh
-.venv/bin/chess-arena --config config/horizon-development.json serve --port 8002
-.venv/bin/python scripts/rehearse_tournament.py \
+uv run --locked chess-arena --config config/horizon-development.json serve --port 8002
+uv run --locked python scripts/rehearse_tournament.py \
   --url http://127.0.0.1:8002 --model horizon-dev \
   --report reports/horizon-tournament.json
 ```
@@ -67,7 +66,7 @@ actual participant harness against Stockfish and display its authoritative game
 in the console:
 
 ```sh
-.venv/bin/chess-arena --config config/horizon-development.json compare \
+uv run --locked chess-arena --config config/horizon-development.json compare \
   --harness /Users/pixel/chessEngine --model horizon-dev \
   --stockfish-token-file /Users/pixel/stockfishAPI/data/operator-token \
   --level 10 --seconds 600 --port 8000
@@ -92,8 +91,8 @@ neither is calibrated human/FIDE Elo. Local harness execution and practice API
 access are restricted to development mode.
 
 ```sh
-.venv/bin/pytest -q
-.venv/bin/ruff check src tests scripts
+uv run --locked --extra dev pytest -q
+uv run --locked --extra dev ruff check src tests scripts
 ```
 
 The automated suite covers the arena and dedicated inference lifecycle. Game fixtures cover history-sensitive draws, mate precedence, strict clock boundaries, increments, duplicate and stale actions, promotions, castling and en passant. Bracket fixtures cover 2–65 entrants, byes, duplicate worker completion, conditional final replay with swapped colors, and joint placements. Integration checks run actual local harness processes, prove they stop during suspension, and test recovery, credential boundaries and inference evidence. Horizon regressions cover reasoning-tag cleanup, per-request thinking controls, matching prompt accounting, and truncated reasoning without a fallback selection. GGUF regressions cover source-bound adapter slots, fail-closed routing and per-model admission limits.

@@ -127,3 +127,12 @@ def test_gateway_socket_exposes_only_inference(arena):
     app = gateway_app(arena, Gateway(arena))
     paths = {route.path for route in app.routes}
     assert paths == {"/v1/inference", "/v1/inference/{request_id}"}
+
+
+def test_mac_socket_volume_keeps_harness_network_isolation():
+    command = docker_command(
+        "sha256:" + "a" * 64, "harness-test", "volume:chess-socket-test", "scoped-test", Settings()
+    )
+    assert "type=volume,src=chess-socket-test,dst=/run/inference,readonly" in command
+    assert "--network=none" in command
+    assert not any("docker.sock" in arg or "host.docker.internal" in arg for arg in command)

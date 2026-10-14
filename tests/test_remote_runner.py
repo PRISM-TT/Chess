@@ -6,7 +6,7 @@ from test_dedicated_manager import TOKEN, fixture
 
 from chess_arena.config import Clock, RemoteInference, Settings
 from chess_arena.inference import Gateway
-from chess_arena.runner import Runner
+from chess_arena.runner import Runner, Session
 from chess_arena.runpod_manager import create_manager_app
 from chess_arena.service import Arena
 from chess_arena.store import Store
@@ -72,3 +72,47 @@ async def test_actual_harnesses_play_two_matches_and_remote_pairs_pause_and_rese
         await app.state.manager.close()
         arena.store.close()
     assert not driver.live
+
+
+async def test_shutdown_during_result_cleanup_still_releases_both_workers(tmp_path, monkeypatch):
+    config, driver, _ = fixture(tmp_path)
+    app = create_manager_app(config, TOKEN, driver)
+    monkeypatch.setenv("CHESS_RUNPOD_TOKEN", TOKEN)
+    settings = Settings(models=config.models, database_url=f"sqlite:///{tmp_path}/arena.db",
+                        main_clock=Clock(white=30, black=30), max_plies=2,
+                        remote_inference=RemoteInference(profile_digest=config.profile_digest))
+    arena = Arena(settings, Store(settings.database_url))
+    gateway = Gateway(arena)
+    await gateway.remote.client.aclose()
+    gateway.remote.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+        base_url="http://manager", headers={"Authorization": f"Bearer {TOKEN}"})
+    runner = Runner(arena, gateway)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_close = Session.close
+
+    async def delayed_close(session):
+        entered.set()
+        await release.wait()
+        await original_close(session)
+
+    monkeypatch.setattr(Session, "close", delayed_close)
+    entries = [arena.demo_entry(arena.create_team(f"Player {i}")["id"], model="gemma") for i in range(2)]
+    tree = arena.create_tournament([e["id"] for e in entries], 2026)
+    try:
+        await gateway.start()
+        await runner.start()
+        runner.run_tournament(tree["id"])
+        await asyncio.wait_for(entered.wait(), 10)
+        closing = asyncio.create_task(runner.close())
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.wait_for(closing, 10)
+        assert not driver.live and not app.state.manager.workers
+        with arena.store.transaction() as tx:
+            assert all(g.get("harness_diagnostics") for g in tx.all("game"))
+    finally:
+        release.set()
+        await runner.close()
+        await gateway.close()
+        await app.state.manager.close()
+        arena.store.close()

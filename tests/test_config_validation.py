@@ -50,3 +50,12 @@ def test_llama_adapter_registry_rejects_duplicate_or_missing_slots():
     for registry in ({"a": adapter, "b": adapter}, {"a": adapter | {"slot": 2}}):
         with pytest.raises(ValidationError, match="contiguous"):
             Model(checkpoint="base", revision="r", tokenizer_revision="r", llama_adapters=registry)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_mac_gateway_environment_does_not_change_linux_deployment(monkeypatch, platform):
+    monkeypatch.setattr("chess_arena.config.sys.platform", platform)
+    image = "sha256:" + "a" * 64
+    monkeypatch.setenv("CHESS_DOCKER_GATEWAY_BRIDGE_IMAGE", image)
+    settings = Settings.load()
+    assert settings.docker_gateway_bridge_image == (image if platform == "darwin" else None)

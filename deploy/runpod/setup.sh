@@ -8,6 +8,9 @@ export CHESS_MODEL_DIR="$CHESS_ROOT/models"
 mkdir -p "$CHESS_ROOT" "$CHESS_ROOT/reports" "$CHESS_ROOT/runtime" "$CHESS_ROOT/adapters" "$CHESS_ROOT/manager"
 command -v nvidia-smi >/dev/null
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+if ! command -v nvcc >/dev/null && [[ -x /usr/local/cuda/bin/nvcc ]]; then
+    export PATH="/usr/local/cuda/bin:$PATH"
+fi
 command -v nvcc >/dev/null || { echo 'Use a CUDA development template with nvcc.' >&2; exit 1; }
 if [[ "$(id -u)" != 0 ]]; then
     echo 'Run setup as root inside the Pod so it can install compiler packages.' >&2
@@ -16,12 +19,12 @@ fi
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates git cmake ninja-build build-essential libcurl4-openssl-dev \
-    python3-venv python3-dev
-python3 -m venv "$CHESS_ROOT/venv"
-"$CHESS_ROOT/venv/bin/python" -m pip install -r "$ARENA_SOURCE/requirements.lock" \
-    'huggingface_hub==2.2.0'
-"$CHESS_ROOT/venv/bin/python" -m pip install --no-deps -e "$ARENA_SOURCE"
-"$CHESS_ROOT/venv/bin/python" "$ARENA_SOURCE/deploy/runpod/download_models.py"
+    python3-dev curl
+source "$ARENA_SOURCE/deploy/uv.sh"
+chess_require_uv "$CHESS_ROOT/tools"
+export UV_PROJECT_ENVIRONMENT="$CHESS_ROOT/venv"
+"$CHESS_UV" sync --project "$ARENA_SOURCE" --locked --extra runpod --python "${CHESS_PYTHON:-3.12}"
+"$CHESS_UV" run --project "$ARENA_SOURCE" --no-sync --offline python "$ARENA_SOURCE/deploy/runpod/download_models.py"
 
 build_runtime() {
     local runtime_name="$1" runtime_repo="$2" runtime_revision="$3"
@@ -48,9 +51,9 @@ build_runtime() {
 build_runtime upstream https://github.com/ggml-org/llama.cpp.git \
     097cf33d9499b1eade67d51e16d7c75427e7b267
 if [[ ! -f "$CHESS_ROOT/manager-config.json" ]]; then
-    "$CHESS_ROOT/venv/bin/python" "$ARENA_SOURCE/deploy/runpod/serve.py" --write-config \
+    "$CHESS_UV" run --project "$ARENA_SOURCE" --no-sync --offline python "$ARENA_SOURCE/deploy/runpod/serve.py" --write-config \
         --profile "${CHESS_GPU_PROFILE:-$ARENA_SOURCE/deploy/runpod/gpu-profile.example.json}"
 fi
-echo "Setup complete. Review the GPU profile, then run: $CHESS_ROOT/venv/bin/python $ARENA_SOURCE/deploy/runpod/serve.py --config $CHESS_ROOT/manager-config.json"
+echo "Setup complete. Review the GPU profile, then run: UV_PROJECT_ENVIRONMENT=$CHESS_ROOT/venv $CHESS_UV run --project $ARENA_SOURCE --no-sync --offline python $ARENA_SOURCE/deploy/runpod/serve.py --config $CHESS_ROOT/manager-config.json"
 echo 'Set CHESS_RUNPOD_TOKEN first. Only the manager binds to loopback port 18080.'
 echo 'The example GPU profile is unmeasured and cannot qualify an official deployment.'

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -125,6 +126,7 @@ class Settings(Strict):
     recovery_policy: Literal["operator-hold", "replay-game"] = "operator-hold"
     cutoff_utc: str | None = None
     remote_inference: RemoteInference | None = None
+    docker_gateway_bridge_image: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
 
     @property
     def digest(self) -> str:
@@ -214,4 +216,6 @@ class Settings(Strict):
         values = json.loads(Path(path).read_text()) if path else {}
         if os.environ.get("CHESS_DATABASE_URL"):
             values["database_url"] = os.environ["CHESS_DATABASE_URL"]
+        if sys.platform == "darwin" and os.environ.get("CHESS_DOCKER_GATEWAY_BRIDGE_IMAGE"):
+            values["docker_gateway_bridge_image"] = os.environ["CHESS_DOCKER_GATEWAY_BRIDGE_IMAGE"]
         return cls.model_validate(values)

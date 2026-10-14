@@ -1,0 +1,7 @@
+ARG PYTHON_BASE=python:3.12-slim-bookworm
+FROM ${PYTHON_BASE}
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY gateway_bridge.py /app/gateway_bridge.py
+RUN mkdir -p /run/inference && chown 65532:65532 /run/inference
+USER 65532:65532
+ENTRYPOINT ["python", "/app/gateway_bridge.py"]

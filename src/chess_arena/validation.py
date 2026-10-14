@@ -88,7 +88,7 @@ async def rehearse(
         claim = arena.claim(tree["id"], tree["matches"][0]["id"], "validation-worker")
         gid = claim["game"]["id"]
         sessions = {
-            e["id"]: Session(arena, e, claim["credentials"][e["id"]], runner.socket_dir)
+            e["id"]: Session(arena, e, claim["credentials"][e["id"]], runner.socket_dir, runner.socket_volume)
             for e in entries
         }
         active = ActiveGame(arena, gateway, claim, sessions)

@@ -288,6 +288,7 @@ class Intake:
         env = os.environ.copy()
         if builder_url:
             env["DOCKER_HOST"] = builder_url
+            env.pop("DOCKER_CONTEXT", None)
         tag = "arena-candidate:" + submission_id
         try:
             with tempfile.TemporaryFile() as log:

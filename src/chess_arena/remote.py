@@ -23,6 +23,9 @@ class RemoteClient:
         self.client = httpx.AsyncClient(
             base_url=self.config.manager_url, headers={"Authorization": f"Bearer {token}"},
             timeout=httpx.Timeout(None, connect=self.config.control_seconds), trust_env=False,
+            # Cancellation closes in-flight responses. Do not retain HTTP sockets across
+            # these barriers; the long-lived SSH transport still carries fresh channels.
+            limits=httpx.Limits(max_keepalive_connections=0),
         )
         self.games = {}
 

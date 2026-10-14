@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Organizer Linux setup. The builder is a separate libvirt VM, never a host Docker socket.
+# Organizer setup: Docker Desktop + Colima on macOS, local Docker + libvirt on Linux.
 set -euo pipefail
 umask 077
 ARENA_SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 CHESS_LOCAL_ROOT="${CHESS_LOCAL_ROOT:-$ARENA_SOURCE/data/local}"
-[[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || { echo 'Use an x86_64 Linux organizer host.' >&2; exit 1; }
-for tool in python3 git docker ssh virsh virt-install cloud-localds qemu-img curl sha256sum rg; do
+CHESS_PLATFORM="$(uname -s)"
+[[ "$CHESS_PLATFORM" == Darwin || ( "$CHESS_PLATFORM" == Linux && "$(uname -m)" == x86_64 ) ]] || { echo 'Use macOS or x86_64 Linux.' >&2; exit 1; }
+for tool in git docker ssh curl rg; do
     command -v "$tool" >/dev/null || { echo "Install required tool: $tool (see deploy/local/README.md)" >&2; exit 1; }
 done
 [[ -z "${DOCKER_HOST:-}" ]] || { echo 'Unset DOCKER_HOST; the arena runtime must use the local daemon.' >&2; exit 1; }
 docker info >/dev/null
 mkdir -p "$CHESS_LOCAL_ROOT"
-python3 -m venv "$CHESS_LOCAL_ROOT/venv"
-"$CHESS_LOCAL_ROOT/venv/bin/pip" install -r "$ARENA_SOURCE/requirements.lock" 'huggingface_hub==2.2.0'
-"$CHESS_LOCAL_ROOT/venv/bin/pip" install --no-deps -e "$ARENA_SOURCE"
+source "$ARENA_SOURCE/deploy/uv.sh"
+chess_require_uv "$CHESS_LOCAL_ROOT/tools"
+UV_PROJECT_ENVIRONMENT="$CHESS_LOCAL_ROOT/venv" "$CHESS_UV" sync --project "$ARENA_SOURCE" \
+    --locked --extra dev --extra conversion --python "${CHESS_PYTHON:-3.12}"
 
 # A clean CPU-only converter checkout, pinned to the same source as the Pod runtime.
 CONVERTER_REVISION=097cf33d9499b1eade67d51e16d7c75427e7b267
@@ -24,9 +26,46 @@ fi
 [[ -z "$(git -C "$CHESS_LOCAL_ROOT/converter" status --porcelain)" ]] || { echo 'Converter checkout is dirty; preserve it and use a clean checkout.' >&2; exit 1; }
 git -C "$CHESS_LOCAL_ROOT/converter" fetch --depth 1 origin "$CONVERTER_REVISION"
 git -C "$CHESS_LOCAL_ROOT/converter" checkout --detach "$CONVERTER_REVISION"
-"$CHESS_LOCAL_ROOT/venv/bin/pip" install -r "$CHESS_LOCAL_ROOT/converter/requirements/requirements-convert_lora_to_gguf.txt"
-"$CHESS_LOCAL_ROOT/venv/bin/pip" install -r "$ARENA_SOURCE/requirements.lock"
-"$CHESS_LOCAL_ROOT/venv/bin/pip" freeze > "$CHESS_LOCAL_ROOT/conversion-environment.txt"
+"$CHESS_UV" pip check --python "$CHESS_LOCAL_ROOT/venv/bin/python"
+"$CHESS_UV" pip freeze --python "$CHESS_LOCAL_ROOT/venv/bin/python" > "$CHESS_LOCAL_ROOT/conversion-environment.txt"
+
+if [[ "$CHESS_PLATFORM" == Darwin ]]; then
+    docker build --provenance=false --network=none --pull=false -f "$ARENA_SOURCE/deploy/local/Dockerfile.gateway-bridge" \
+        -t chess-gateway-bridge:local "$ARENA_SOURCE/deploy/local"
+    CHESS_BRIDGE_IMAGE="$(docker image inspect chess-gateway-bridge:local --format '{{.Id}}')"
+    if ! command -v colima >/dev/null; then
+        command -v brew >/dev/null || { echo 'Install Colima through Homebrew first.' >&2; exit 1; }
+        brew install colima
+    fi
+    CHESS_COLIMA=(colima --profile chess-builder)
+    "${CHESS_COLIMA[@]}" start --activate=false --ssh-config=false --ssh-agent=false --mount none \
+        --cpus "${CHESS_BUILDER_CPUS:-2}" --memory "${CHESS_BUILDER_MEMORY_GB:-4}" \
+        --disk "${CHESS_BUILDER_DISK_GB:-40}" --vm-type vz
+    CHESS_BUILDER_SOCKET="$(docker context inspect colima-chess-builder --format '{{.Endpoints.docker.Host}}')"
+    docker -H "$CHESS_BUILDER_SOCKET" info >/dev/null
+    "${CHESS_COLIMA[@]}" ssh -- test ! -d "$HOME"
+    if [[ -n "${CHESS_BUILDER_BASE_IMAGES:-}" ]]; then
+        while read -r image_tag image_ref extra; do
+            [[ -z "$image_tag" || "$image_tag" == \#* ]] && continue
+            [[ "$image_ref" =~ ^[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}$ && "$image_tag" =~ ^[a-zA-Z0-9./:_-]+$ && -z "${extra:-}" ]] || { echo 'Invalid pinned base-image line.' >&2; exit 1; }
+            if ! docker -H "$CHESS_BUILDER_SOCKET" image inspect "$image_ref" >/dev/null 2>&1; then
+                docker -H "$CHESS_BUILDER_SOCKET" pull "$image_ref"
+            fi
+            docker -H "$CHESS_BUILDER_SOCKET" tag "$image_ref" "$image_tag"
+        done < "$CHESS_BUILDER_BASE_IMAGES"
+    fi
+    "${CHESS_COLIMA[@]}" ssh -- sudo sh -c 'iptables -C OUTPUT -o lo -j ACCEPT 2>/dev/null || iptables -A OUTPUT -o lo -j ACCEPT; iptables -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; iptables -P OUTPUT DROP; ip6tables -P OUTPUT DROP'
+    printf 'export CHESS_BUILDER_URL=%q\n' "$CHESS_BUILDER_SOCKET" > "$CHESS_LOCAL_ROOT/builder.env"
+    printf 'export CHESS_DOCKER_GATEWAY_BRIDGE_IMAGE=%q\n' "$CHESS_BRIDGE_IMAGE" >> "$CHESS_LOCAL_ROOT/builder.env"
+    printf 'export CHESS_UV=%q\n' "$CHESS_UV" >> "$CHESS_LOCAL_ROOT/builder.env"
+    echo "Mac environment ready. Source $CHESS_LOCAL_ROOT/builder.env before prepare.sh."
+    echo 'Harness containers run in Docker Desktop; builds run in a separate VM with host mounts disabled.'
+    exit 0
+fi
+
+for tool in virsh virt-install cloud-localds qemu-img sha256sum; do
+    command -v "$tool" >/dev/null || { echo "Install Linux builder tool: $tool" >&2; exit 1; }
+done
 
 BUILDER_KEY="$CHESS_LOCAL_ROOT/builder-key"
 if [[ ! -f "$BUILDER_KEY" ]]; then
@@ -95,7 +134,8 @@ if [[ -n "${CHESS_BUILDER_BASE_IMAGES:-}" ]]; then
     while read -r image_tag image_ref extra; do
         [[ -z "$image_tag" || "$image_tag" == \#* ]] && continue
         [[ "$image_ref" =~ ^[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}$ && "$image_tag" =~ ^[a-zA-Z0-9./:_-]+$ && -z "${extra:-}" ]] || { echo 'Invalid pinned base-image line.' >&2; exit 1; }
-        "${BUILDER_SSH[@]}" "docker pull '$image_ref' && docker tag '$image_ref' '$image_tag'"
+        "${BUILDER_SSH[@]}" "docker image inspect '$image_ref' >/dev/null 2>&1 || docker pull '$image_ref'"
+        "${BUILDER_SSH[@]}" "docker tag '$image_ref' '$image_tag'"
     done < "$CHESS_BUILDER_BASE_IMAGES"
 fi
 # Offline builds, including FROM resolution: block new guest egress after preloading bases.

@@ -159,7 +159,8 @@ class WorkerLost(Exception):
 class NativeDriver:
     def __init__(self, config):
         self.config = config
-        self.client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=2), trust_env=False)
+        self.client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=2), trust_env=False,
+                                       limits=httpx.Limits(max_keepalive_connections=0))
         self.logs = Path(config.state_dir) / "logs"
         self.logs.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock_file = None

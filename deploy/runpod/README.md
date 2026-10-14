@@ -29,7 +29,7 @@ cache, adapter and workspace. The profile must fit four copies of its largest
 adapted reservation. More GPUs do not automatically raise concurrency.
 
 ```sh
-/workspace/chess/venv/bin/python deploy/runpod/serve.py --write-config \
+bash deploy/runpod/run.sh python deploy/runpod/serve.py --write-config \
   --profile /workspace/chess/reviewed-gpu-profile.json
 ```
 
@@ -47,7 +47,7 @@ organizer host as `CHESS_RUNPOD_TOKEN`; keep it out of Git and shell command lin
 Run one supervisor-managed process:
 
 ```sh
-/workspace/chess/venv/bin/python deploy/runpod/serve.py \
+bash deploy/runpod/run.sh python deploy/runpod/serve.py \
   --config /workspace/chess/manager-config.json
 ```
 
@@ -91,3 +91,8 @@ allocations or participant LoRA conversion. The old `preflight.py` and
 `probe_structured_reasoning.py` target static development workers; they do not
 certify this manager deployment. `rehearse.py` remains a trusted local-harness
 fixture requiring an explicit configuration and does not certify Docker isolation.
+
+Python environments are managed by pinned uv 0.11.28 and the committed `uv.lock`.
+Setup syncs only the RunPod extra, excluding the local PyTorch converter.
+`run.sh` uses `--no-sync --offline` to preserve the prepared runtime environment.
+Set `CHESS_ROOT` consistently when using a storage root other than `/workspace/chess`.
