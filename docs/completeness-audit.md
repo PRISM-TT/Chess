@@ -12,7 +12,7 @@ current request authorizes this implementation and audit.
 development implementations. The missing personal-practice service is now
 implemented separately in `/Users/pixel/stockfishAPI`, with SDK integration.
 The complete event is **not yet an official release**: model/resource policies,
-A40 serving, Linux Docker/PostgreSQL rehearsals, practice rating calibration and
+A40 serving, Linux Docker/SQLite rehearsals, practice rating calibration and
 operational deployment still need completion. No release attestation was set true
 by this audit.
 
@@ -118,7 +118,7 @@ license and binary were retained; no security setting was disabled to run it.
    budgets, concurrency, cutoff, replacement/repair policy, withdrawals, placement
    ties, appeals, privacy and retention. SDK development defaults remain provisional.
 3. Rehearse actual isolated Docker builds and evaluation containers on Linux,
-   PostgreSQL transactions/recovery, both agents pondering, GPU cancellation and
+   SQLite transactions/backup/recovery, both agents pondering, GPU cancellation and
    suspension, a full bracket and backup/restore. Passing local mocks is insufficient.
 4. Rehearse Stockfish traffic alongside organizer work with reserved CPU/RAM.
    Publish TLS/service URL and issue practice tokens under stable team IDs. A process

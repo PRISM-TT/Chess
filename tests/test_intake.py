@@ -201,8 +201,8 @@ def test_worker_groups_adapters_by_exact_model_and_disables_prefix_cache(arena, 
     assert not any(arg.startswith("base-b-adapter=") for arg in command)
 
 
-def test_policy_snapshot_does_not_export_database_credentials(arena):
+def test_policy_snapshot_does_not_export_database_location(arena):
     before = arena.settings.digest
-    arena.settings.database_url = "postgresql+psycopg://operator:private@localhost/chess"
+    arena.settings.database_url = "sqlite:////private/organizer/chess.db"
     assert arena.settings.digest == before
     assert "private" not in json.dumps(arena.settings.snapshot())

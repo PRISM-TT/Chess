@@ -82,7 +82,7 @@ correction, cancellation and paired barriers.
 Mark a profile `rehearsed` only after reviewing real hardware evidence. The local
 release gate requires a frozen profile digest, dedicated capacity, four largest
 workers, adapter conversion, remote lifecycle/cancellation/recovery, and the
-existing event-policy, PostgreSQL, isolation, provenance and privacy checks.
+existing event-policy, SQLite backup/recovery, isolation, provenance and privacy checks.
 Unsupported adapter conversions fail closed, with no base-model fallback.
 
 Earlier A40 structured-output and reasoning probes tested the four exact GGUFs

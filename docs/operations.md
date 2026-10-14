@@ -4,7 +4,7 @@
 
 Run the arena from the repository root so configured relative paths resolve consistently. `serve` binds to loopback by default. `/health` reports basic control-plane health; it does not attest model capacity. Use the console's Release checks page or `chess-arena --config CONFIG check-release` for the configuration audit (exit 1 while incomplete).
 
-An operator credential comes from `CHESS_OPERATOR_TOKEN` or the generated owner-only local file. Team credentials are returned once on registration, stored as hashes, and can be rotated through the operator API. Each game receives separate expiring inference credentials; these are not operator or team credentials. Set `CHESS_DATABASE_URL` to override a configuration file without storing PostgreSQL passwords in version control.
+An operator credential comes from `CHESS_OPERATOR_TOKEN` or the generated owner-only local file. Team credentials are returned once on registration, stored as hashes, and can be rotated through the operator API. Each game receives separate expiring inference credentials; these are not operator or team credentials. Set `CHESS_DATABASE_URL` to override the configured SQLite location, for example `sqlite:////srv/chess/data/arena.db`. Keep the database on persistent local disk with access restricted to the organizer.
 
 For deployment, follow [RunPod setup](../deploy/runpod/README.md) and
 [Linux organizer setup](../deploy/local/README.md). Supervise the arena locally,
@@ -61,13 +61,13 @@ Export a tournament through `GET /v1/operator/tournaments/TOURNAMENT_ID/export`;
 
 ## Backup and recovery
 
-Pause or stop admissions and settle active games according to the incident policy before taking an event backup. Preserve PostgreSQL with `pg_dump` plus the artifact directory, configuration, immutable model identities, private reports and operator secrets through the organizer's approved secure backup process. Use SQLite's backup API for development, rather than copying only its live `.db` file and losing WAL contents.
+Pause or stop admissions and settle active games according to the incident policy before taking an event backup. Use Python's `sqlite3.Connection.backup()` to snapshot the configured SQLite database, including committed WAL contents. Do not copy only a live `.db` file. Preserve the artifact directory, configuration, immutable model identities, private reports and operator secrets alongside that snapshot through the organizer's approved secure backup process. Store backups outside the builder and participant mounts. Rehearse restoring the snapshot on the final Linux host.
 
 Restore into an isolated test deployment first. Verify source/image/adapter hashes, inspect accepted results and losses, and confirm duplicate completion cannot change them. A restored move log reconstructs the board, not private harness memory; active games become held invalid attempts and require an approved replay. Record the incident and backup boundary in the operator audit. Retention periods, recovery objectives and appeal access are event policy decisions, gated before official publication.
 
 ## Official release requirements
 
-Use an approved configuration with PostgreSQL, dedicated remote Q4_K_M workers,
+Use an approved configuration with persistent SQLite/WAL on local disk, dedicated remote Q4_K_M workers,
 pinned GGUF SHA-256 identities, runtime and compatibility patch, original adapter
 checkpoint revisions, dtypes/tensor schemas, and a frozen rehearsed GPU profile.
 Confirm clocks, correction/resource budgets, cutoff and whole-game replay policy.

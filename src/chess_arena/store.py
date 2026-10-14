@@ -1,7 +1,6 @@
 """Transactional document records with an append-only audit log.
 
-SQLite serializes local writers. PostgreSQL uses a transaction-scoped advisory lock
-to give the single-host controller the same atomic result/advancement semantics.
+SQLite/WAL serializes writes and a local file lock enforces one controller.
 Participant work and model calls never run inside a database transaction.
 """
 
@@ -13,7 +12,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy import Column, Integer, MetaData, String, Table, Text, create_engine, select, text
+from sqlalchemy import Column, Integer, MetaData, String, Table, Text, create_engine, event, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.pool import StaticPool
 
 
@@ -35,15 +35,22 @@ def token_hash(token: str) -> str:
 
 class Store:
     def __init__(self, url: str):
-        sqlite = url.startswith("sqlite")
-        if sqlite and not url.endswith(":memory:"):
-            Path(url.split("///", 1)[1]).parent.mkdir(parents=True, exist_ok=True)
-        kwargs = {"connect_args": {"check_same_thread": False, "timeout": 30}} if sqlite else {}
-        if url.endswith(":memory:"):
+        parsed = make_url(url)
+        if parsed.drivername not in ("sqlite", "sqlite+pysqlite"):
+            raise ValueError("The organizer requires a local SQLite database")
+        if parsed.database and parsed.database != ":memory:":
+            Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
+        kwargs = {"connect_args": {"check_same_thread": False, "timeout": 30}}
+        if parsed.database in (None, "", ":memory:"):
             kwargs["poolclass"] = StaticPool
         self.engine = create_engine(url, **kwargs)
+
+        @event.listens_for(self.engine, "connect")
+        def configure_sqlite(connection, _):
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=FULL")
+
         self.controller_lock = None
-        self.controller_connection = None
         metadata = MetaData()
         self.records = Table(
             "records",
@@ -61,18 +68,11 @@ class Store:
             Column("body", Text),
         )
         metadata.create_all(self.engine)
-        if sqlite:
-            with self.engine.connect() as conn:
-                conn.exec_driver_sql("PRAGMA journal_mode=WAL")
 
     @contextmanager
     def transaction(self):
         with self.engine.connect() as conn:
-            if self.engine.dialect.name == "sqlite":
-                conn.exec_driver_sql("BEGIN IMMEDIATE")
-            else:
-                conn.begin()
-                conn.execute(text("SELECT pg_advisory_xact_lock(20261003)"))
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
             try:
                 yield Transaction(self, conn)
                 conn.commit()
@@ -85,37 +85,24 @@ class Store:
         self.engine.dispose()
 
     def acquire_controller(self):
-        if self.controller_lock is not None or self.controller_connection is not None:
+        if self.controller_lock is not None:
             raise RuntimeError("A controller already owns this store")
-        if self.engine.dialect.name == "sqlite":
-            if self.engine.url.database == ":memory:":
-                self.controller_lock = "memory"
-                return
-            handle = open(str(Path(self.engine.url.database).resolve()) + ".controller.lock", "a")
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as exc:
-                handle.close()
-                raise RuntimeError("Another controller is running for this database") from exc
-            self.controller_lock = handle
-        else:
-            conn = self.engine.connect()
-            if not conn.execute(text("SELECT pg_try_advisory_lock(20261004)")).scalar():
-                conn.close()
-                raise RuntimeError("Another controller is running for this database")
-            conn.commit()
-            self.controller_connection = conn
+        if self.engine.url.database in (None, "", ":memory:"):
+            self.controller_lock = "memory"
+            return
+        handle = open(str(Path(self.engine.url.database).resolve()) + ".controller.lock", "a")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            handle.close()
+            raise RuntimeError("Another controller is running for this database") from exc
+        self.controller_lock = handle
 
     def release_controller(self):
         if self.controller_lock and self.controller_lock != "memory":
             fcntl.flock(self.controller_lock, fcntl.LOCK_UN)
             self.controller_lock.close()
         self.controller_lock = None
-        if self.controller_connection is not None:
-            self.controller_connection.execute(text("SELECT pg_advisory_unlock(20261004)"))
-            self.controller_connection.commit()
-            self.controller_connection.close()
-            self.controller_connection = None
 
 
 class Transaction:

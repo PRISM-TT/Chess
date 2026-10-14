@@ -101,7 +101,7 @@ The supplied Horizon model completed a two-entry bracket with **four games, 24 a
 
 The updated upstream runtime completed an actual `ChessEngine` two-entry fixture with **five games, 30 accepted moves, 45 inference requests and zero invalid moves or failed requests**, including the Armageddon final replay. The replay preserved the deciding game type/time control and swapped its colors. Evidence is retained in `reports/upstream-k2-smoke.json` and `reports/upstream-k2-harness-rehearsal.json`. This six-ply local Metal fixture does not establish A100 capacity or adapter compatibility.
 
-Docker execution, isolated builds, PostgreSQL integration, dedicated RunPod capacity and PEFT-to-GGUF LoRA serving require deployment rehearsals. Automated tests verify their command and transaction boundaries; they do not establish those hardware/runtime guarantees. No other model download is needed for the current local tests.
+Docker execution, isolated builds, SQLite backup/recovery, dedicated RunPod capacity and PEFT-to-GGUF LoRA serving require deployment rehearsals. Automated tests verify their command and transaction boundaries; they do not establish those hardware/runtime guarantees. No other model download is needed for the current local tests.
 
 ## Organizer operations
 

@@ -14,8 +14,6 @@ iniconfig==2.3.0
 numpy==2.2.6
 packaging==26.3
 pluggy==1.6.0
-psycopg==3.2.9
-psycopg-binary==3.2.9 ; implementation_name != 'pypy'
 pydantic==2.13.5
 pydantic-core==2.46.5
 pytest==8.3.5
@@ -26,5 +24,4 @@ sqlalchemy==2.0.41
 starlette==0.46.2
 typing-extensions==4.16.0
 typing-inspection==0.4.4
-tzdata==2026.5 ; sys_platform == 'win32'
 uvicorn==0.34.2

@@ -1,6 +1,6 @@
 # Architecture and development policy
 
-The organizer owns the board, accepted history, clocks, outcomes, bracket and model selection. Harnesses own their prompts, tools and private process memory. The event uses one control plane per database, with a PostgreSQL advisory lock or a local SQLite file lock preventing simultaneous controllers.
+The organizer owns the board, accepted history, clocks, outcomes, bracket and model selection. Harnesses own their prompts, tools and private process memory. The event uses one control plane per database, with a local SQLite file lock preventing simultaneous controllers.
 
 | Component | Implementation |
 | --- | --- |
@@ -93,7 +93,7 @@ state or a barrier is lost, the attempt is invalidated and held. Leases destroy
 abandoned remote pairs, and a manager restart clears only its own marked orphans.
 Every game attempt, including Armageddon and replay, gets a fresh pair.
 
-PostgreSQL uses an advisory transaction lock for state mutations; result acceptance, loss accounting and downstream match release happen in one transaction. SQLite/WAL serves local development. Records contain frozen policy without database credentials or host artifact-root paths. The store is intentionally simple and serializes organizer mutations; high-volume tuning requires profiling before changes to these invariants.
+SQLite/WAL is the database for development and production on the single organizer host. Immediate transactions serialize state mutations; result acceptance, loss accounting and downstream match release happen in one transaction. Connections use full synchronous commits. Keep the database on persistent local disk, outside the isolated builder and participant containers; network filesystems are unsupported. Records contain frozen policy without database credentials or host artifact-root paths. The store is intentionally simple and serializes organizer mutations; high-volume tuning requires profiling before changes to these invariants.
 
 Operator export includes private traces, PGNs, attempts and audit events. Team endpoints reveal only that team's usage, its harness diagnostics and games involving its entries. Prompt/response reads are scoped to the originating agent. The console uses authenticated state, external static assets under a restrictive content policy, and memory-only credentials.
 

@@ -11,6 +11,8 @@ from typing import Literal
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 
 class Strict(BaseModel):
@@ -128,6 +130,17 @@ class Settings(Strict):
     remote_inference: RemoteInference | None = None
     docker_gateway_bridge_image: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
 
+    @field_validator("database_url")
+    @classmethod
+    def validate_database(cls, value):
+        try:
+            parsed = make_url(value)
+        except ArgumentError as exc:
+            raise ValueError("Use a local SQLite database URL") from exc
+        if parsed.drivername not in ("sqlite", "sqlite+pysqlite"):
+            raise ValueError("Use a local SQLite database URL")
+        return value
+
     @property
     def digest(self) -> str:
         return hashlib.sha256(
@@ -157,8 +170,8 @@ class Settings(Strict):
             errors.append("Submission cutoff is required")
         if self.recovery_policy == "operator-hold":
             errors.append("Publish the recovery policy")
-        if self.database_url.startswith("sqlite"):
-            errors.append("Official deployment requires PostgreSQL")
+        if make_url(self.database_url).database in (None, "", ":memory:"):
+            errors.append("Official deployment requires a persistent SQLite database on local disk")
         if not self.remote_inference:
             errors.append("Official chess requires dedicated RunPod inference through the local gateway")
         for key, model in self.models.items():

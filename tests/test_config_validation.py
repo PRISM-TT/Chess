@@ -59,3 +59,15 @@ def test_mac_gateway_environment_does_not_change_linux_deployment(monkeypatch, p
     monkeypatch.setenv("CHESS_DOCKER_GATEWAY_BRIDGE_IMAGE", image)
     settings = Settings.load()
     assert settings.docker_gateway_bridge_image == (image if platform == "darwin" else None)
+
+
+def test_official_database_requires_persistence_but_accepts_sqlite(tmp_path):
+    settings = Settings(mode="official", database_url=f"sqlite:///{tmp_path}/event.db")
+    assert not any("database" in error.lower() for error in settings.release_errors())
+    settings.database_url = "sqlite:///:memory:"
+    assert any("persistent SQLite" in error for error in settings.release_errors())
+
+
+def test_database_rejects_server_backends():
+    with pytest.raises(ValidationError, match="local SQLite"):
+        Settings(database_url="mysql://localhost/chess")

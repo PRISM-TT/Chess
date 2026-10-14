@@ -14,8 +14,11 @@ default NAT network if it is inactive.
 
 Copy the Pod's generated `local-config.json` to `config/local.json`. Review it,
 including container limits, context, database, adapter schemas and original model
-checkpoint revisions. Set `CHESS_CONFIG` to its absolute path. Production uses
-PostgreSQL; credentials can be supplied through `CHESS_DATABASE_URL`.
+checkpoint revisions. Set `CHESS_CONFIG` to its absolute path. Development and production use SQLite/WAL on persistent local disk. Set
+`CHESS_DATABASE_URL=sqlite:////srv/chess/data/arena.db` for an absolute Linux
+location. Keep one controller per database and back it up using SQLite's backup
+API; do not place it on a network filesystem or mount it into build or participant
+containers.
 
 Before builder provisioning, prepare a base-image file whose lines contain the
 Dockerfile tag and its reviewed immutable reference, for example
