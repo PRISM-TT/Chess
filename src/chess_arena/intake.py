@@ -158,8 +158,19 @@ class Intake:
         model_id = manifest.get("model_id")
         if model_id not in self.arena.settings.models:
             raise ValueError("Select an approved model ID")
-        if set(manifest) - {"model_id", "adapter", "harness_config", "protocol"}:
+        if set(manifest) - {
+            "model_id", "adapter", "harness_config", "protocol", "teamName", "team_name"
+        }:
             raise ValueError("Unsupported manifest fields")
+        camel_name = manifest.get("teamName")
+        snake_name = manifest.get("team_name")
+        if camel_name is not None and snake_name is not None and camel_name != snake_name:
+            raise ValueError("teamName and team_name must match when both are provided")
+        team_name = camel_name if camel_name is not None else snake_name
+        if team_name is not None and (
+            not isinstance(team_name, str) or not team_name.strip() or len(team_name.strip()) > 100
+        ):
+            raise ValueError("Team name must contain 1–100 characters")
         if manifest.get("protocol", "chess.v1") != "chess.v1":
             raise ValueError("Unsupported protocol")
         if not isinstance(manifest.get("harness_config", {}), dict):
@@ -417,6 +428,10 @@ class Intake:
                 tx.put("submission", submission_id, submission)
                 return submission
             model_id = submission["manifest"]["model_id"]
+            declared_team_name = (
+                submission["manifest"].get("teamName")
+                or submission["manifest"].get("team_name")
+            )
             adapter = submission["adapter"]
             if adapter:
                 if self.arena.settings.remote_inference:
@@ -439,6 +454,7 @@ class Intake:
                 "source_digest": submission["source_digest"],
                 "image_digest": submission["image_digest"],
                 "model_id": model_id,
+                "team_name": declared_team_name.strip() if declared_team_name else None,
                 "model": self.arena.settings.models[model_id].model_dump(),
                 "adapter": adapter,
                 "harness_config": submission["manifest"].get("harness_config", {}),

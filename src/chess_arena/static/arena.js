@@ -10,7 +10,7 @@ async function api(path, method="GET", body) {
   if (!response.ok) { let detail = `Request failed (${response.status})`; try { const data = await response.json(); detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail); } catch {} throw new Error(detail); }
   return response.headers.get("content-type")?.includes("json") ? response.json() : response.text();
 }
-function teamName(entryId) { const entry = state?.entries.find(e => e.id === entryId); return state?.teams.find(t => t.id === entry?.team_id)?.name || entryId || "Waiting for predecessor"; }
+function teamName(entryId) { const entry = state?.entries.find(e => e.id === entryId); return entry?.team_name || state?.teams.find(t => t.id === entry?.team_id)?.name || entryId || "Waiting for predecessor"; }
 function tournament() { return state?.tournaments.find(t => t.id === selectedTournament); }
 function currentGame() { return state?.games.find(g => g.id === selectedGame); }
 function short(id) { return id ? id.slice(-8) : "—"; }
@@ -90,7 +90,7 @@ function renderArena() {
 }
 function renderEntries() {
   $("entry-count").textContent=state.entries.length;
-  $("entries-list").innerHTML=state.teams.length ? `<div class="entries-grid">${state.teams.map(t => {const entries=state.entries.filter(e=>e.team_id===t.id); return `<article class="entry-card panel"><h3>${esc(t.name)}</h3><span class="utility">${esc(t.id)}</span>${entries.map(e=>`<p>${esc(e.model_id)}<span class="utility">${esc(e.id)}<br>Image: ${esc(e.image_digest)}<br>Adapter: ${esc(e.adapter?.digest || "None")}</span><span class="badge">${esc(e.status)}${e.development ? " / rehearsal" : ""}</span></p>`).join("") || '<p class="hint">No validated entry. Capture and validate a submission with the intake worker.</p>'}</article>`;}).join("")}</div>` : '<div class="panel empty"><span>♙</span><h3>No teams registered.</h3><p>Add a team to begin intake or a local rehearsal.</p></div>';
+  $("entries-list").innerHTML=state.teams.length ? `<div class="entries-grid">${state.teams.map(t => {const entries=state.entries.filter(e=>e.team_id===t.id); return `<article class="entry-card panel"><h3>${esc(entries.find(e=>e.team_name)?.team_name || t.name)}</h3><span class="utility">${esc(t.id)}</span>${entries.map(e=>`<p>${esc(e.model_id)}<span class="utility">${esc(e.id)}<br>Image: ${esc(e.image_digest)}<br>Adapter: ${esc(e.adapter?.digest || "None")}</span><span class="badge">${esc(e.status)}${e.development ? " / rehearsal" : ""}</span></p>`).join("") || '<p class="hint">No validated entry. Capture and validate a submission with the intake worker.</p>'}</article>`;}).join("")}</div>` : '<div class="panel empty"><span>♙</span><h3>No teams registered.</h3><p>Add a team to begin intake or a local rehearsal.</p></div>';
   $("submissions-list").innerHTML=state.submissions.length ? state.submissions.map(s=>`<div class="submission-row"><span>${esc(s.id)}</span><span>${esc(s.state)}</span><span>${esc(s.source_commit)}</span></div>`).join("") : '<p class="hint">Captured source versions and build/validation outcomes appear here.</p>';
 }
 function renderRelease() {

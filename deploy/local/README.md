@@ -99,7 +99,9 @@ team_id,repository_url,commit_sha
 ```
 
 Each commit supplies `submission.json` with `model_id`, `adapter`,
-`harness_config` and `protocol: chess.v1`. An adapter folder must contain committed
+`harness_config` and `protocol: chess.v1`. It may also declare its display name as
+`teamName` or `team_name`; the arena uses that name to label its validated entry
+while retaining the organizer-registered team for ownership and credentials. An adapter folder must contain committed
 `adapter_model.safetensors` and `adapter_config.json`; Git LFS pointers are not
 resolved automatically. Adapter admission requires the existing published tensor
 schema, rank 1–32, dtype and byte cap.
